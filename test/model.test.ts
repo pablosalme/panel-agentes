@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  agentKind,
+  buildTree,
+  deriveStatus,
+  familyOf,
+  oneLine,
+  pendingChildrenCount,
+  rowToAgent,
+  shortToolName,
+  statusToColumn,
+  summarizeItem,
+} from "../src/data/model.ts";
+import type { ThreadRow } from "../src/data/types.ts";
+
+/** Fila inventada con valores neutros; cada test cambia lo que necesita. */
+function row(overrides: Partial<ThreadRow> = {}): ThreadRow {
+  return {
+    thread_id: "t-1",
+    project_id: "p-1",
+    title: "Thread de prueba",
+    default_provider: "claudeAgent",
+    provider_instance_id: "claudeAgent",
+    created_at: "2030-01-01T10:00:00.000Z",
+    updated_at: "2030-01-01T10:05:00.000Z",
+    archived_at: null,
+    model: "modelo-x",
+    parent_thread_id: null,
+    relationship: null,
+    root_thread_id: "t-1",
+    side_chat: null,
+    creation_source: "web",
+    created_by: "user",
+    pinned_at: null,
+    settled_override: null,
+    settled_at: null,
+    snoozed_until: null,
+    branch: null,
+    worktree_path: null,
+    runtime_mode: "full-access",
+    active_provider_thread_id: null,
+    activity_status: null,
+    activity_started_at: null,
+    presented_status: null,
+    presented_requested_at: null,
+    presented_started_at: null,
+    presented_completed_at: null,
+    has_active_run: 0,
+    pending_request_kind: null,
+    pending_request_at: null,
+    waiting_card_type: null,
+    waiting_card_at: null,
+    bg_subagents: 0,
+    bg_tools: 0,
+    bg_commands: 0,
+    provider_bg_tasks_json: null,
+    item_count: 3,
+    last_item_type: null,
+    last_item_status: null,
+    last_item_title: null,
+    last_item_tool: null,
+    last_item_input: null,
+    last_item_text: null,
+    last_item_updated_at: null,
+    last_error_message: null,
+    pull_requests_json: null,
+    project_title: "Proyecto inventado",
+    workspace_root: "/tmp/inventado",
+    ...overrides,
+  };
+}
+
+describe("deriveStatus", () => {
+  it("sin runs es idle", () => {
+    assert.equal(deriveStatus(row()), "idle");
+  });
+
+  it("un run activo manda sobre el último presentado", () => {
+    assert.equal(deriveStatus(row({ activity_status: "running", presented_status: "running", has_active_run: 1 })), "running");
+    assert.equal(deriveStatus(row({ activity_status: "starting", presented_status: "completed" })), "starting");
+  });
+
+  it("usa el estado del último run cuando no hay nada activo", () => {
+    assert.equal(deriveStatus(row({ presented_status: "completed" })), "completed");
+    assert.equal(deriveStatus(row({ presented_status: "cancelled" })), "cancelled");
+    assert.equal(deriveStatus(row({ presented_status: "queued" })), "queued");
+  });
+
+  it("un run acabado con hijos en marcha queda 'waiting'", () => {
+    assert.equal(deriveStatus(row({ presented_status: "completed", bg_subagents: 2 })), "waiting");
+    assert.equal(
+      deriveStatus(row({ presented_status: "completed", provider_bg_tasks_json: JSON.stringify([{ kind: "subagent" }]) })),
+      "waiting",
+    );
+  });
+
+  it("comandos y monitores en segundo plano no retienen la finalización", () => {
+    assert.equal(deriveStatus(row({ presented_status: "completed", bg_commands: 1 })), "completed");
+    assert.equal(
+      deriveStatus(row({ presented_status: "completed", provider_bg_tasks_json: JSON.stringify([{ kind: "monitor" }]) })),
+      "completed",
+    );
+    assert.equal(
+      deriveStatus(row({ presented_status: "completed", provider_bg_tasks_json: JSON.stringify([{ kind: "monitor", awaited: true }]) })),
+      "waiting",
+    );
+  });
+
+  it("un fallo se queda en failed aunque haya hijos", () => {
+    assert.equal(deriveStatus(row({ presented_status: "failed", bg_subagents: 1 })), "failed");
+  });
+
+  it("estados desconocidos caen en idle", () => {
+    assert.equal(deriveStatus(row({ presented_status: "rarísimo" })), "idle");
+  });
+
+  it("no cuenta hijos pendientes si hay un run vivo", () => {
+    assert.equal(pendingChildrenCount(row({ presented_status: "running", has_active_run: 1, bg_subagents: 3 })), 0);
+  });
+});
+
+describe("statusToColumn", () => {
+  const cases: [Parameters<typeof statusToColumn>[0], string][] = [
+    ["queued", "cola"],
+    ["preparing", "cola"],
+    ["starting", "cola"],
+    ["running", "trabajando"],
+    ["waiting", "trabajando"],
+    ["idle", "pausa"],
+    ["interrupted", "pausa"],
+    ["rolled_back", "pausa"],
+    ["completed", "hecho"],
+    ["failed", "error"],
+    ["cancelled", "error"],
+  ];
+  for (const [status, column] of cases) {
+    it(`${status} → ${column}`, () => assert.equal(statusToColumn(status, false), column));
+  }
+
+  it("lo que espera a Pablo va a 'esperandote' sea cual sea el estado", () => {
+    assert.equal(statusToColumn("running", true), "esperandote");
+    assert.equal(statusToColumn("completed", true), "esperandote");
+  });
+
+  it("un completado pospuesto va a pausa", () => {
+    assert.equal(statusToColumn("completed", false, true), "pausa");
+  });
+});
+
+describe("agentKind", () => {
+  it("distingue orquestador, principal, hijo y subagente", () => {
+    assert.equal(agentKind({ thread_id: "a", title: "Orquestador · demo", relationship: null, creation_source: "web" }), "orquestador");
+    assert.equal(agentKind({ thread_id: "a", title: "Otra cosa", relationship: null, creation_source: "web" }), "principal");
+    assert.equal(
+      agentKind({ thread_id: "thread:delegated-task:x", title: "Tarea", relationship: "subagent", creation_source: "mcp" }),
+      "hijo",
+    );
+    assert.equal(agentKind({ thread_id: "thread:abc", title: "Explorar", relationship: "subagent", creation_source: "provider" }), "subagente");
+  });
+});
+
+describe("rowToAgent", () => {
+  it("marca la espera a Pablo y la pone en su columna", () => {
+    const agent = rowToAgent(
+      row({ activity_status: "running", has_active_run: 1, pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:06:00.000Z" }),
+    );
+    assert.equal(agent.column, "esperandote");
+    assert.deepEqual(agent.waitingOnUser, { kind: "pregunta", since: "2030-01-01T10:06:00.000Z" });
+  });
+
+  it("resume la última herramienta en una línea", () => {
+    const agent = rowToAgent(
+      row({
+        activity_status: "running",
+        last_item_type: "dynamic_tool",
+        last_item_status: "running",
+        last_item_tool: "mcp__servidor__leer_cosa",
+        last_item_input: JSON.stringify({ path: "/tmp/fichero-inventado.txt" }),
+      }),
+    );
+    assert.equal(agent.now?.text, "leer_cosa: /tmp/fichero-inventado.txt");
+    assert.equal(agent.now?.icon, "tool");
+  });
+
+  it("lee los PR y la actividad más reciente", () => {
+    const agent = rowToAgent(
+      row({
+        pull_requests_json: JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", repository: "org/repo", state: "open" }]),
+        last_item_updated_at: "2030-01-01T11:00:00.000Z",
+      }),
+    );
+    assert.equal(agent.pullRequests.length, 1);
+    assert.equal(agent.pullRequests[0]?.number, 7);
+    assert.equal(agent.lastActivityAt, "2030-01-01T11:00:00.000Z");
+  });
+
+  it("enmascara secretos en el título y en la actividad", () => {
+    const agent = rowToAgent(
+      row({
+        title: "Probar con sk-abcdefghijklmnopqrstuvwx",
+        last_item_type: "command_execution",
+        last_item_input: "curl -H 'Authorization: Bearer abcdef1234567890abcdef' https://example.invalid",
+      }),
+    );
+    assert.ok(!agent.title.includes("abcdefghijklmnop"));
+    assert.ok(!agent.now?.text.includes("abcdef1234567890"));
+  });
+});
+
+describe("buildTree", () => {
+  const agents = () =>
+    buildTree(
+      [
+        row({ thread_id: "orq", title: "Orquestador · demo", presented_status: "completed", bg_subagents: 1 }),
+        row({ thread_id: "h1", parent_thread_id: "orq", relationship: "subagent", creation_source: "mcp", activity_status: "running", created_at: "2030-01-01T10:01:00.000Z" }),
+        row({ thread_id: "h2", parent_thread_id: "orq", relationship: "subagent", creation_source: "mcp", presented_status: "completed", created_at: "2030-01-01T10:02:00.000Z" }),
+        row({ thread_id: "s1", parent_thread_id: "h1", relationship: "subagent", creation_source: "provider", activity_status: "running" }),
+        row({ thread_id: "huerfano", parent_thread_id: "no-existe", relationship: "subagent", creation_source: "mcp" }),
+        row({ thread_id: "suelto" }),
+      ].map((r) => rowToAgent(r)),
+    );
+
+  it("enlaza padres e hijos y cuenta los activos", () => {
+    const byId = new Map(agents().map((a) => [a.id, a]));
+    assert.deepEqual(byId.get("orq")?.childIds, ["h1", "h2"]);
+    assert.equal(byId.get("orq")?.activeChildren, 1);
+    assert.equal(byId.get("orq")?.status, "waiting");
+    assert.deepEqual(byId.get("h1")?.childIds, ["s1"]);
+    assert.equal(byId.get("s1")?.kind, "subagente");
+    assert.equal(byId.get("h1")?.kind, "hijo");
+  });
+
+  it("un hijo cuyo padre no existe queda como raíz", () => {
+    const byId = new Map(agents().map((a) => [a.id, a]));
+    assert.equal(byId.get("huerfano")?.parentId, null);
+  });
+
+  it("la familia incluye ancestros y descendientes, no a los hermanos ajenos", () => {
+    const byId = new Map(agents().map((a) => [a.id, a]));
+    assert.deepEqual([...familyOf(byId, "h1")].sort(), ["h1", "orq", "s1"]);
+    assert.deepEqual([...familyOf(byId, "orq")].sort(), ["h1", "h2", "orq", "s1"]);
+    assert.deepEqual([...familyOf(byId, "suelto")], ["suelto"]);
+  });
+
+  it("no se cuelga con ciclos", () => {
+    const cyc = buildTree(
+      [
+        row({ thread_id: "a", parent_thread_id: "b", relationship: "subagent" }),
+        row({ thread_id: "b", parent_thread_id: "a", relationship: "subagent" }),
+      ].map((r) => rowToAgent(r)),
+    );
+    const byId = new Map(cyc.map((a) => [a.id, a]));
+    assert.deepEqual([...familyOf(byId, "a")].sort(), ["a", "b"]);
+  });
+});
+
+describe("resúmenes", () => {
+  it("oneLine colapsa espacios y recorta", () => {
+    assert.equal(oneLine("  hola\n\n  mundo  "), "hola mundo");
+    assert.equal(oneLine("x".repeat(20), 10), `${"x".repeat(9)}…`);
+  });
+
+  it("oneLine quita el Markdown", () => {
+    assert.equal(oneLine("**[Orquestador · x]** 1 en curso: [enlace](https://example.invalid) y `código`\n- punto"), "[Orquestador · x] 1 en curso: enlace y código punto");
+  });
+
+  it("shortToolName quita el prefijo mcp", () => {
+    assert.equal(shortToolName("mcp__t3-code__t3_thread_list"), "t3_thread_list");
+    assert.equal(shortToolName("Read"), "Read");
+  });
+
+  it("summarizeItem pone etiquetas legibles", () => {
+    assert.deepEqual(summarizeItem({ type: "reasoning", status: "running", title: "Thinking", tool: null, input: null, text: "Pienso en algo" }), {
+      icon: "brain",
+      label: "Pensando",
+      text: "Pienso en algo",
+    });
+    assert.equal(summarizeItem({ type: "command_execution", status: "running", title: null, tool: null, input: "ls -la", text: null }).text, "ls -la");
+  });
+});

@@ -1,0 +1,174 @@
+/**
+ * Consultas SQL de solo lectura sobre la base de datos de T3 Code (statev2.sqlite).
+ *
+ * Replican, simplificada, la lógica con la que el servidor de T3 calcula el estado de cada
+ * thread (selectShellThreadRows / threadStatus en su bundle): run activo, último run
+ * "presentado", trabajo en segundo plano pendiente y peticiones pendientes.
+ */
+
+const ACTIVE_RUN = "('preparing','starting','running','waiting')";
+const LIVE_RUN = "('preparing','starting','running')";
+
+export const THREADS_SQL = `
+SELECT
+  t.thread_id,
+  t.project_id,
+  t.title,
+  t.default_provider,
+  t.provider_instance_id,
+  t.created_at,
+  t.updated_at,
+  t.archived_at,
+  json_extract(t.payload_json, '$.modelSelection.model') AS model,
+  json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
+  json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship,
+  json_extract(t.payload_json, '$.lineage.rootThreadId') AS root_thread_id,
+  json_extract(t.payload_json, '$.lineage.sideChat') AS side_chat,
+  json_extract(t.payload_json, '$.creationSource') AS creation_source,
+  json_extract(t.payload_json, '$.createdBy') AS created_by,
+  json_extract(t.payload_json, '$.pinnedAt') AS pinned_at,
+  json_extract(t.payload_json, '$.settledOverride') AS settled_override,
+  json_extract(t.payload_json, '$.settledAt') AS settled_at,
+  json_extract(t.payload_json, '$.snoozedUntil') AS snoozed_until,
+  json_extract(t.payload_json, '$.branch') AS branch,
+  json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
+  t.runtime_mode,
+  t.active_provider_thread_id,
+  activity.status AS activity_status,
+  COALESCE(json_extract(activity.payload_json, '$.workStartedAt'),
+           json_extract(activity.payload_json, '$.startedAt'),
+           activity.requested_at) AS activity_started_at,
+  presented.status AS presented_status,
+  presented.requested_at AS presented_requested_at,
+  json_extract(presented.payload_json, '$.startedAt') AS presented_started_at,
+  presented.completed_at AS presented_completed_at,
+  EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_runs r
+    WHERE r.thread_id = t.thread_id AND r.status IN ${LIVE_RUN}
+  ) AS has_active_run,
+  (
+    SELECT req.kind FROM orchestration_v2_projection_runtime_requests req
+    WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
+    ORDER BY req.created_at DESC LIMIT 1
+  ) AS pending_request_kind,
+  (
+    SELECT req.created_at FROM orchestration_v2_projection_runtime_requests req
+    WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
+    ORDER BY req.created_at DESC LIMIT 1
+  ) AS pending_request_at,
+  (
+    SELECT card.type FROM orchestration_v2_projection_turn_items card
+    WHERE card.thread_id = t.thread_id
+      AND card.status IN ('pending','waiting')
+      AND card.type IN ('secret_request','link_request','user_input_request','approval_request')
+    ORDER BY card.updated_at DESC LIMIT 1
+  ) AS waiting_card_type,
+  (
+    SELECT card.updated_at FROM orchestration_v2_projection_turn_items card
+    WHERE card.thread_id = t.thread_id
+      AND card.status IN ('pending','waiting')
+      AND card.type IN ('secret_request','link_request','user_input_request','approval_request')
+    ORDER BY card.updated_at DESC LIMIT 1
+  ) AS waiting_card_at,
+  (
+    SELECT COUNT(*) FROM orchestration_v2_projection_turn_items bg
+    WHERE bg.thread_id = t.thread_id AND bg.type = 'subagent'
+      AND bg.status IN ('pending','running','waiting')
+  ) AS bg_subagents,
+  (
+    SELECT COUNT(*) FROM orchestration_v2_projection_turn_items bg
+    WHERE bg.thread_id = t.thread_id AND bg.type = 'dynamic_tool'
+      AND bg.status IN ('pending','running','waiting')
+      AND COALESCE(json_extract(bg.payload_json, '$.input.persistent'), 0) IS NOT 1
+  ) AS bg_tools,
+  (
+    SELECT COUNT(*) FROM orchestration_v2_projection_turn_items bg
+    WHERE bg.thread_id = t.thread_id AND bg.type = 'command_execution'
+      AND bg.status IN ('pending','running','waiting')
+  ) AS bg_commands,
+  (
+    SELECT json_extract(pt.payload_json, '$.pendingBackgroundTasks')
+    FROM orchestration_v2_projection_provider_threads pt
+    WHERE pt.thread_id = t.thread_id
+      AND (t.active_provider_thread_id IS NULL OR pt.provider_thread_id = t.active_provider_thread_id)
+      AND json_array_length(pt.payload_json, '$.pendingBackgroundTasks') > 0
+    LIMIT 1
+  ) AS provider_bg_tasks_json,
+  counts.item_count AS item_count,
+  last.type AS last_item_type,
+  last.status AS last_item_status,
+  json_extract(last.payload_json, '$.title') AS last_item_title,
+  json_extract(last.payload_json, '$.toolName') AS last_item_tool,
+  substr(CAST(json_extract(last.payload_json, '$.input') AS TEXT), 1, 400) AS last_item_input,
+  substr(COALESCE(json_extract(last.payload_json, '$.text'),
+                  json_extract(last.payload_json, '$.prompt'),
+                  json_extract(last.payload_json, '$.message'),
+                  json_extract(last.payload_json, '$.summary'),
+                  json_extract(last.payload_json, '$.fileName'),
+                  json_extract(last.payload_json, '$.pattern'),
+                  json_extract(last.payload_json, '$.label'),
+                  json_extract(last.payload_json, '$.failure.message')), 1, 400) AS last_item_text,
+  last.updated_at AS last_item_updated_at,
+  (
+    SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, 300)
+    FROM orchestration_v2_projection_turn_items err
+    WHERE presented.status = 'failed' AND err.thread_id = t.thread_id
+      AND err.run_id = presented.run_id AND err.type = 'error' AND err.status = 'failed'
+    ORDER BY err.updated_at DESC LIMIT 1
+  ) AS last_error_message,
+  (
+    SELECT json_group_array(json_object(
+      'number', pr.number, 'url', pr.url, 'repository', pr.repository,
+      'state', json_extract(pr.snapshot_json, '$.state')))
+    FROM projection_thread_pull_requests pr WHERE pr.thread_id = t.thread_id
+  ) AS pull_requests_json,
+  p.title AS project_title,
+  p.workspace_root AS workspace_root
+FROM orchestration_v2_projection_threads t
+LEFT JOIN projection_projects p ON p.project_id = t.project_id
+LEFT JOIN orchestration_v2_projection_thread_item_counts counts ON counts.thread_id = t.thread_id
+LEFT JOIN orchestration_v2_projection_runs activity ON activity.run_id = (
+  SELECT r.run_id FROM orchestration_v2_projection_runs r
+  WHERE r.thread_id = t.thread_id AND r.status IN ${ACTIVE_RUN}
+  ORDER BY r.ordinal DESC LIMIT 1
+)
+LEFT JOIN orchestration_v2_projection_runs presented ON presented.run_id = (
+  SELECT r.run_id FROM orchestration_v2_projection_runs r
+  WHERE r.thread_id = t.thread_id
+    AND NOT (r.status = 'queued' AND json_extract(r.payload_json, '$.queueHeld') IS 1)
+    AND NOT (r.status = 'cancelled' AND json_extract(r.payload_json, '$.startedAt') IS NULL)
+  ORDER BY r.ordinal DESC LIMIT 1
+)
+LEFT JOIN orchestration_v2_projection_turn_items last ON last.turn_item_id = (
+  SELECT i.turn_item_id FROM orchestration_v2_projection_turn_items i
+  WHERE i.thread_id = t.thread_id AND i.type NOT IN ('checkpoint', 'todo_list')
+  ORDER BY i.ordinal DESC LIMIT 1
+)
+WHERE t.deleted_at IS NULL
+`;
+
+/** Ítems de un thread, del más nuevo al más viejo, con el texto ya recortado. */
+export const TIMELINE_SQL = `
+SELECT
+  i.turn_item_id AS id,
+  i.ordinal,
+  i.type,
+  i.status,
+  i.updated_at,
+  json_extract(i.payload_json, '$.startedAt') AS started_at,
+  json_extract(i.payload_json, '$.title') AS title,
+  json_extract(i.payload_json, '$.toolName') AS tool,
+  substr(CAST(json_extract(i.payload_json, '$.input') AS TEXT), 1, 600) AS input,
+  substr(COALESCE(json_extract(i.payload_json, '$.text'),
+                  json_extract(i.payload_json, '$.prompt'),
+                  json_extract(i.payload_json, '$.message'),
+                  json_extract(i.payload_json, '$.summary'),
+                  json_extract(i.payload_json, '$.fileName'),
+                  json_extract(i.payload_json, '$.pattern'),
+                  json_extract(i.payload_json, '$.label'),
+                  json_extract(i.payload_json, '$.failure.message')), 1, 600) AS text
+FROM orchestration_v2_projection_turn_items i
+WHERE i.thread_id = ? AND i.ordinal < ? AND i.type NOT IN ('checkpoint')
+ORDER BY i.ordinal DESC
+LIMIT ?
+`;

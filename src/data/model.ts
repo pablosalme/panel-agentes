@@ -1,0 +1,376 @@
+import { maskSecrets } from "./mask.ts";
+import type { Agent, AgentKind, Column, PullRequestRef, T3Status, ThreadRow, TimelineItem } from "./types.ts";
+
+const KNOWN_STATUSES = new Set<T3Status>([
+  "idle",
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+  "rolled_back",
+]);
+
+const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
+/** Estados del último run que dejan esperar a trabajo en segundo plano (como en T3). */
+const SETTLED_FOR_BACKGROUND = new Set(["cancelled", "completed", "failed", "interrupted", "waiting"]);
+
+export const LIVE_STATUSES = new Set<T3Status>(["queued", "preparing", "starting", "running", "waiting"]);
+
+function asStatus(value: string | null | undefined): T3Status {
+  return value && KNOWN_STATUSES.has(value as T3Status) ? (value as T3Status) : "idle";
+}
+
+interface ProviderTask {
+  kind?: string;
+  awaited?: boolean;
+}
+
+function parseJson<T>(text: string | null | undefined, fallback: T): T {
+  if (!text) return fallback;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Trabajo en segundo plano que mantiene a un thread "esperando" aunque su run haya acabado
+ * (hijos delegados o subagentes que siguen en marcha). Reproduce derivePendingBackgroundWork
+ * y backgroundWorkHoldsCompletion de T3: comandos y monitores no cuentan.
+ */
+export function pendingChildrenCount(row: ThreadRow): number {
+  if (row.has_active_run) return 0;
+  if (!row.presented_status || !SETTLED_FOR_BACKGROUND.has(row.presented_status)) return 0;
+  const providerTasks = parseJson<ProviderTask[]>(row.provider_bg_tasks_json, []);
+  const holding = providerTasks.filter(
+    (task) => task.awaited === true || task.kind === "subagent" || task.kind === "background_task",
+  ).length;
+  return Math.max(holding, (row.bg_subagents ?? 0) + (row.bg_tools ?? 0));
+}
+
+/** Estado del thread con las mismas reglas que t3_thread_list. */
+export function deriveStatus(row: ThreadRow): T3Status {
+  if (row.activity_status && ACTIVE_RUN_STATUSES.has(row.activity_status)) {
+    return asStatus(row.activity_status);
+  }
+  const settled = asStatus(row.presented_status);
+  if (settled === "failed") return settled;
+  return pendingChildrenCount(row) > 0 ? "waiting" : settled;
+}
+
+/** Columna del kanban para un estado. Lo que espera a Pablo gana a todo lo demás. */
+export function statusToColumn(status: T3Status, waitingOnUser: boolean, snoozed = false): Column {
+  if (waitingOnUser) return "esperandote";
+  switch (status) {
+    case "queued":
+    case "preparing":
+    case "starting":
+      return "cola";
+    case "running":
+    case "waiting":
+      return "trabajando";
+    case "completed":
+      return snoozed ? "pausa" : "hecho";
+    case "failed":
+    case "cancelled":
+      return "error";
+    default:
+      return "pausa";
+  }
+}
+
+export function agentKind(row: Pick<ThreadRow, "thread_id" | "title" | "relationship" | "creation_source">): AgentKind {
+  if (row.relationship === "subagent") {
+    if (row.creation_source === "provider") return "subagente";
+    if (row.thread_id.startsWith("thread:delegated-task:")) return "hijo";
+    return row.creation_source === "mcp" ? "hijo" : "subagente";
+  }
+  if (/^Orquestador\s*·/u.test(row.title.trim())) return "orquestador";
+  return "principal";
+}
+
+const ICONS: Record<string, string> = {
+  command_execution: "terminal",
+  dynamic_tool: "tool",
+  file_change: "edit",
+  file_search: "search",
+  web_search: "globe",
+  assistant_message: "message",
+  user_message: "user",
+  reasoning: "brain",
+  subagent: "branch",
+  thread_created: "branch",
+  error: "alert",
+  user_input_request: "question",
+  approval_request: "question",
+  secret_request: "key",
+  link_request: "link",
+  notification: "bell",
+  compaction: "compress",
+  system_notice: "info",
+  run_interrupt_request: "stop",
+  run_interrupt_result: "stop",
+};
+
+const LABELS: Record<string, string> = {
+  command_execution: "Comando",
+  dynamic_tool: "Herramienta",
+  file_change: "Edita fichero",
+  file_search: "Busca ficheros",
+  web_search: "Busca en la web",
+  assistant_message: "Mensaje",
+  user_message: "Mensaje recibido",
+  reasoning: "Pensando",
+  subagent: "Subagente",
+  thread_created: "Crea thread",
+  error: "Error",
+  user_input_request: "Pregunta",
+  approval_request: "Aprobación",
+  secret_request: "Pide un secreto",
+  link_request: "Pide enlazar",
+  notification: "Aviso",
+  compaction: "Compacta contexto",
+  system_notice: "Aviso del sistema",
+  run_interrupt_request: "Petición de parada",
+  run_interrupt_result: "Parada",
+};
+
+/** Quita el Markdown más común para leer el texto en una línea. */
+export function plainText(text: string): string {
+  return text
+    .replace(/```[a-z]*\n?/gi, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "");
+}
+
+/** Una línea legible: quita Markdown, colapsa espacios y recorta. */
+export function oneLine(text: string | null | undefined, max = 140): string {
+  if (!text) return "";
+  const flat = plainText(text).replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** Nombre corto de herramienta: mcp__t3-code__t3_thread_list → t3_thread_list. */
+export function shortToolName(name: string | null | undefined): string {
+  if (!name) return "";
+  const parts = name.split("__");
+  return parts.length >= 3 ? parts.slice(2).join("__") : name;
+}
+
+function toolArgument(input: string | null): string {
+  if (!input) return "";
+  const parsed = parseJson<unknown>(input, input);
+  if (typeof parsed === "string") return parsed;
+  if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    for (const key of ["description", "command", "file_path", "path", "pattern", "query", "url", "prompt", "title", "threadId"]) {
+      const value = obj[key];
+      if (typeof value === "string" && value.trim()) return value;
+    }
+    return JSON.stringify(obj);
+  }
+  return String(parsed);
+}
+
+export interface ItemLike {
+  type: string | null;
+  status: string | null;
+  title: string | null;
+  tool: string | null;
+  input: string | null;
+  text: string | null;
+}
+
+/** Resumen de un ítem de T3 en una etiqueta + texto (ya enmascarado). */
+export function summarizeItem(item: ItemLike, max = 140): { icon: string; label: string; text: string } {
+  const type = item.type ?? "";
+  const icon = ICONS[type] ?? "dot";
+  let label = LABELS[type] ?? type;
+  let text = "";
+  switch (type) {
+    case "command_execution":
+      text = item.title || item.input || "";
+      break;
+    case "dynamic_tool":
+      label = shortToolName(item.tool) || item.title || label;
+      text = toolArgument(item.input);
+      break;
+    case "reasoning":
+      text = item.text || "";
+      break;
+    case "subagent":
+      label = item.title ? `Subagente · ${item.title}` : label;
+      text = item.text || "";
+      break;
+    default:
+      text = item.text || item.title || toolArgument(item.input);
+  }
+  return { icon, label: maskSecrets(oneLine(label, 60)), text: maskSecrets(oneLine(text, max)) };
+}
+
+export interface RawTimelineRow {
+  id: string;
+  ordinal: number;
+  type: string;
+  status: string;
+  updated_at: string;
+  started_at: string | null;
+  title: string | null;
+  tool: string | null;
+  input: string | null;
+  text: string | null;
+}
+
+export function timelineItem(row: RawTimelineRow): TimelineItem {
+  const s = summarizeItem(row, 400);
+  return {
+    id: row.id,
+    ordinal: row.ordinal,
+    type: row.type,
+    status: row.status,
+    icon: s.icon,
+    label: s.label,
+    summary: s.text,
+    startedAt: row.started_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const WAITING_LABEL: Record<string, string> = {
+  user_input: "pregunta",
+  user_input_request: "pregunta",
+  approval: "aprobación",
+  approval_request: "aprobación",
+  command: "aprobación de comando",
+  file_change: "aprobación de cambio",
+  secret_request: "secreto",
+  link_request: "enlace",
+};
+
+function latestIso(...values: (string | null | undefined)[]): string {
+  let best = "";
+  for (const value of values) if (value && value > best) best = value;
+  return best;
+}
+
+function isSnoozed(until: string | null, nowMs: number): boolean {
+  if (!until) return false;
+  const ms = Date.parse(until);
+  return Number.isFinite(ms) && ms > nowMs;
+}
+
+/** Convierte una fila de la BD en un agente del panel (sin relaciones). */
+export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
+  const status = deriveStatus(row);
+  const pendingKind = row.pending_request_kind ?? row.waiting_card_type;
+  const pendingAt = row.pending_request_at ?? row.waiting_card_at;
+  const waitingOnUser = pendingKind ? { kind: WAITING_LABEL[pendingKind] ?? pendingKind, since: pendingAt ?? row.updated_at } : null;
+  const snoozed = isSnoozed(row.snoozed_until, nowMs);
+  const column = statusToColumn(status, waitingOnUser !== null, snoozed);
+  const statusSince = LIVE_STATUSES.has(status)
+    ? (row.activity_started_at ?? row.presented_started_at ?? row.presented_requested_at ?? row.updated_at)
+    : (row.presented_completed_at ?? row.updated_at);
+  let now: Agent["now"] = null;
+  if (row.last_item_type) {
+    const s = summarizeItem({
+      type: row.last_item_type,
+      status: row.last_item_status,
+      title: row.last_item_title,
+      tool: row.last_item_tool,
+      input: row.last_item_input,
+      text: row.last_item_text,
+    });
+    now = { icon: s.icon, text: s.text ? `${s.label}: ${s.text}` : s.label, status: row.last_item_status };
+  }
+  const prs = parseJson<PullRequestRef[]>(row.pull_requests_json, []).filter((pr) => pr && pr.number != null);
+  return {
+    id: row.thread_id,
+    title: maskSecrets(row.title) || "(sin título)",
+    kind: agentKind(row),
+    projectId: row.project_id,
+    projectTitle: row.project_title ?? row.project_id,
+    workspaceRoot: row.workspace_root,
+    provider: row.default_provider,
+    providerInstanceId: row.provider_instance_id ?? row.default_provider,
+    model: row.model,
+    status,
+    column,
+    waitingOnUser,
+    pendingChildren: pendingChildrenCount(row),
+    statusSince: waitingOnUser ? waitingOnUser.since : statusSince,
+    lastActivityAt: latestIso(row.last_item_updated_at, row.updated_at),
+    now,
+    parentId: row.parent_thread_id,
+    rootId: row.root_thread_id,
+    childIds: [],
+    activeChildren: 0,
+    archived: row.archived_at !== null,
+    settled: row.settled_override === "settled" || row.settled_at !== null,
+    snoozed,
+    pinned: row.pinned_at !== null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    itemCount: row.item_count ?? 0,
+    creationSource: row.creation_source,
+    createdBy: row.created_by,
+    branch: row.branch,
+    worktreePath: row.worktree_path,
+    runtimeMode: row.runtime_mode,
+    pullRequests: prs,
+    lastError: maskSecrets(row.last_error_message),
+  };
+}
+
+/**
+ * Enlaza padres e hijos y cuenta hijos activos. Un padre que no existe (borrado) se deja en null
+ * para que el agente aparezca como raíz. Devuelve los agentes en el mismo orden.
+ */
+export function buildTree(agents: Agent[]): Agent[] {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  for (const agent of agents) {
+    agent.childIds = [];
+    agent.activeChildren = 0;
+  }
+  for (const agent of agents) {
+    if (!agent.parentId) continue;
+    const parent = byId.get(agent.parentId);
+    if (!parent || parent.id === agent.id) {
+      agent.parentId = null;
+      continue;
+    }
+    parent.childIds.push(agent.id);
+    if (LIVE_STATUSES.has(agent.status) || agent.waitingOnUser) parent.activeChildren += 1;
+  }
+  for (const agent of agents) {
+    agent.childIds.sort((a, b) => (byId.get(a)?.createdAt ?? "").localeCompare(byId.get(b)?.createdAt ?? ""));
+  }
+  return agents;
+}
+
+/** Ids de la familia de un agente: ancestros, él mismo y todos sus descendientes. */
+export function familyOf(agents: Map<string, Pick<Agent, "id" | "parentId" | "childIds">>, id: string): Set<string> {
+  const out = new Set<string>();
+  let cursor = agents.get(id);
+  const guard = new Set<string>();
+  while (cursor && !guard.has(cursor.id)) {
+    guard.add(cursor.id);
+    out.add(cursor.id);
+    cursor = cursor.parentId ? agents.get(cursor.parentId) : undefined;
+  }
+  const stack = [id];
+  while (stack.length) {
+    const current = agents.get(stack.pop() as string);
+    if (!current) continue;
+    out.add(current.id);
+    for (const child of current.childIds) if (!out.has(child)) stack.push(child);
+  }
+  return out;
+}

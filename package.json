@@ -1,0 +1,23 @@
+{
+  "name": "panel-agentes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Panel local en vivo de los agentes de T3 Code (solo lectura)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "open": "node src/open.ts",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint src public test",
+    "check": "npm run typecheck && npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.8",
+    "@types/node": "^24.19.2",
+    "typescript": "^5.9.3"
+  }
+}
