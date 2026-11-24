@@ -459,6 +459,8 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     rootId: row.root_thread_id,
     childIds: [],
     activeChildren: 0,
+    archivedKids: 0,
+    archivedBelow: 0,
     archived: row.archived_at !== null,
     settled: row.settled_override === "settled" || row.settled_at !== null,
     snoozed,
@@ -521,6 +523,55 @@ export function buildTree(agents: Agent[]): Agent[] {
     agent.childIds.sort((a, b) => (byId.get(a)?.createdAt ?? "").localeCompare(byId.get(b)?.createdAt ?? ""));
   }
   return agents;
+}
+
+/**
+ * Cuenta los archivados de cada agente: hijos directos y descendientes sin entrar en otros
+ * orquestadores (`stop`). Los calcula el servidor porque el navegador no recibe los archivados.
+ */
+export function countArchived(agents: Agent[], stop: Set<string>): Agent[] {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  for (const a of agents) {
+    a.archivedKids = a.childIds.filter((id) => byId.get(id)?.archived).length;
+    let below = 0;
+    const seen = new Set([a.id]);
+    const stack = [...a.childIds];
+    while (stack.length) {
+      const id = stack.pop() as string;
+      if (seen.has(id) || stop.has(id)) continue;
+      seen.add(id);
+      const k = byId.get(id);
+      if (!k) continue;
+      if (k.archived) below += 1;
+      stack.push(...k.childIds);
+    }
+    a.archivedBelow = below;
+  }
+  return agents;
+}
+
+/**
+ * Agentes que se mandan a quien no pide los archivados: los no archivados y los archivados que
+ * son antepasados de alguno de ellos (para no romper la familia).
+ */
+export function visibleIds(agents: Agent[]): Set<string> {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const out = new Set<string>();
+  for (const a of agents) {
+    if (a.archived) continue;
+    out.add(a.id);
+    let p = a.parentId ? byId.get(a.parentId) : undefined;
+    while (p && !out.has(p.id)) {
+      out.add(p.id);
+      p = p.parentId ? byId.get(p.parentId) : undefined;
+    }
+  }
+  return out;
+}
+
+/** Copia de un agente en caché para un recálculo (buildTree y las métricas lo modifican). */
+export function cloneAgent(a: Agent): Agent {
+  return { ...a, childIds: [], metrics: { ...a.metrics }, waitingOnUser: a.waitingOnUser ? { ...a.waitingOnUser } : null };
 }
 
 /** Ids de la familia de un agente: ancestros, él mismo y todos sus descendientes. */

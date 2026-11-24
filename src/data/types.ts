@@ -157,6 +157,8 @@ export interface Today {
   counts: { start: number; done: number; fail: number; waitPablo: number; waitOrq: number };
   tokens: TokenTotals | null;
   missing: string[];
+  /** Agentes archivados que salen en los sucesos (el navegador no los tiene si no los pide). */
+  extra?: Agent[];
 }
 
 export interface Agent {
@@ -179,8 +181,13 @@ export interface Agent {
   now: { icon: string; text: string; status: string | null } | null;
   parentId: string | null;
   rootId: string | null;
+  /** Todos sus hijos, también los archivados (que el navegador solo tiene si los pide). */
   childIds: string[];
   activeChildren: number;
+  /** Hijos directos archivados. */
+  archivedKids: number;
+  /** Descendientes archivados sin entrar en otros orquestadores (para el contador de cada ficha). */
+  archivedBelow: number;
   archived: boolean;
   settled: boolean;
   snoozed: boolean;
@@ -332,6 +339,8 @@ export interface Snapshot {
   source: SourceState;
   agents: Agent[];
   org: Org;
+  /** Threads archivados en total (el navegador no los recibe salvo con «Ver archivados»). */
+  archivedTotal?: number;
   /** Lo pone el servidor al mandar el estado. */
   panel?: PanelInfo;
 }

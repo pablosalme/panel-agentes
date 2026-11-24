@@ -15,22 +15,23 @@ import {
   type ToolCallRow,
   tokensFromRow,
 } from "./metrics.ts";
-import { buildTree, classifyWaits, deriveStatus, escalateMinFromEnv, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
+import { buildTree, classifyWaits, cloneAgent, countArchived, deriveStatus, escalateMinFromEnv, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
 import { type EnvironmentRow, linkedEnvironment } from "./environments.ts";
 import {
+  ARCHIVED_KEY_SQL,
   ENVIRONMENTS_SQL,
   LOOP_SQL,
-  RUN_METRICS_SQL,
+  runMetricsSql,
   SCHEDULED_SQL,
   TIMELINE_SQL,
   TODAY_STARTS_SQL,
   TODAY_TOKENS_SQL,
-  TOKENS_SQL,
   threadsSql,
   todayCardsSql,
   todayRequestsSql,
   todayRunsSql,
+  tokensSql,
 } from "./queries.ts";
 import { checkSchema, readMigration, readSchemaInfo, viewOf } from "./schema.ts";
 import type { Agent, MapRead, OrgRole, ScheduledTask, SchemaReport, Snapshot, SourceState, ThreadRow, TimelineItem, Today } from "./types.ts";
@@ -40,6 +41,13 @@ const LOOP_STATUSES = new Set(["preparing", "starting", "running"]);
 
 /** Cada cuánto se vuelve a comprobar el esquema aunque no haya cambiado nada (ms). */
 const SCHEMA_RECHECK_MS = 60_000;
+
+/**
+ * Cada cuánto se releen los archivados aunque no cambie su huella (ms). Son casi todos los
+ * threads (316 de 336 el 2026-11-24) y casi nunca cambian: releerlos en cada recálculo costaba
+ * la mayor parte del tiempo.
+ */
+export const ARCHIVED_REFRESH_MS = 60_000;
 
 /** El esquema de T3 no permite leer threads. */
 class SchemaError extends Error {}
@@ -51,6 +59,9 @@ export const DEFAULT_AGENTES_DIR = join(homedir(), ".agentes");
 /** SQL preparado según el esquema real (se reutiliza entre conexiones; se prepara en cada una). */
 interface Queries {
   threads: string | null;
+  archivedThreads: string | null;
+  archivedRunMetrics: string | null;
+  archivedTokens: string | null;
   timeline: string | null;
   runMetrics: string | null;
   tokens: string | null;
@@ -64,9 +75,21 @@ interface Queries {
   todayTokens: string | null;
 }
 
+/** Archivados leídos (y convertidos) hace poco: se reutilizan mientras no cambie su huella. */
+interface ArchivedCache {
+  key: string;
+  schemaKey: string;
+  at: number;
+  agents: Agent[];
+  runs: Map<string, RunMetricsRow>;
+  tokens: Map<string, TokenRow>;
+}
+
 /** Lo leído de la BD en un recálculo; con T3 cerrado y la BD sin cambios se reutiliza sin abrirla. */
 interface RawData {
+  /** Threads no archivados. */
   rows: ThreadRow[];
+  archived: ArchivedCache;
   runs: Map<string, RunMetricsRow>;
   tokens: Map<string, TokenRow>;
   loops: Map<string, ToolCallRow[]>;
@@ -114,6 +137,9 @@ export class T3Source {
   private schemaKey = "";
   private schemaCheckedAt = 0;
   private raw: RawData | null = null;
+  private archivedCache: ArchivedCache | null = null;
+  /** Veces que se han leído los archivados (para los tests y las medidas). */
+  archivedReads = 0;
   /** Huella de la BD y del WAL cuando se leyó `raw`. */
   private rawKey = "";
   private runtime: RuntimeInfo = { key: "", pid: null, version: null };
@@ -290,11 +316,15 @@ export class T3Source {
     if (!changed && this.queries) return this.queries;
     const view = viewOf(info);
     const ok = report.compatible;
+    this.archivedCache = null;
     this.queries = {
-      threads: ok ? threadsSql(view) : null,
+      threads: ok ? threadsSql(view, "live") : null,
+      archivedThreads: ok ? threadsSql(view, "archived") : null,
+      archivedRunMetrics: ok && view.has("estado") ? runMetricsSql("archived") : null,
+      archivedTokens: ok && view.has("tokens") ? tokensSql("archived") : null,
       timeline: view.has("actividad") ? TIMELINE_SQL : null,
-      runMetrics: ok && view.has("estado") ? RUN_METRICS_SQL : null,
-      tokens: ok && view.has("tokens") ? TOKENS_SQL : null,
+      runMetrics: ok && view.has("estado") ? runMetricsSql("live") : null,
+      tokens: ok && view.has("tokens") ? tokensSql("live") : null,
       loop: ok && view.has("actividad") ? LOOP_SQL : null,
       scheduled: ok && view.has("tareas") ? SCHEDULED_SQL : null,
       environments: ok && view.has("entornos") ? ENVIRONMENTS_SQL : null,
@@ -316,6 +346,7 @@ export class T3Source {
   close(): void {
     this.raw = null;
     this.rawKey = "";
+    this.archivedCache = null;
   }
 
   /**
@@ -350,47 +381,79 @@ export class T3Source {
 
   // ---------- lectura ----------
 
-  /** Lee de la BD todo lo que necesita un recálculo (una conexión corta). */
-  private readRaw(): RawData {
+  /**
+   * Lee de la BD todo lo que necesita un recálculo (una conexión corta, en una sola transacción de
+   * lectura para que no se vea un thread a medio archivar). Los archivados se releen solo si cambia
+   * su huella (número, última actualización y último archivado) o cada minuto.
+   */
+  private readRaw(nowMs: number): RawData {
     return this.withDb((db) => {
       const q = this.ensureSchema(db);
       if (!q?.threads) throw new SchemaError(this.schemaReport?.summary ?? "Esquema de T3 no disponible");
-      const rows = db.prepare(q.threads).all() as unknown as ThreadRow[];
-      const all = <T>(sql: string | null): T[] => (sql ? (db.prepare(sql).all() as unknown as T[]) : []);
-      const loops = new Map<string, ToolCallRow[]>();
-      if (q.loop) {
-        const loopStmt: StatementSync = db.prepare(q.loop);
-        for (const row of rows) if (LOOP_STATUSES.has(deriveStatus(row))) loops.set(row.thread_id, loopStmt.all(row.thread_id) as unknown as ToolCallRow[]);
-      }
-      let scheduled: ScheduledTask[] = [];
+      db.exec("BEGIN");
       try {
-        scheduled = all<ScheduledRow>(q.scheduled).map(scheduledTask);
-      } catch {
-        scheduled = [];
+        return this.readRawIn(db, q, nowMs);
+      } finally {
+        db.exec("COMMIT");
       }
-      return {
-        rows,
-        runs: new Map(all<RunMetricsRow>(q.runMetrics).map((r) => [r.thread_id, r])),
-        tokens: new Map(all<TokenRow>(q.tokens).map((r) => [r.thread_id, r])),
-        loops,
-        scheduled,
-        environments: all<EnvironmentRow>(q.environments),
-      };
     });
+  }
+
+  private readRawIn(db: DatabaseSync, q: Queries, nowMs: number): RawData {
+    const rows = db.prepare(q.threads as string).all() as unknown as ThreadRow[];
+    const all = <T>(sql: string | null): T[] => (sql ? (db.prepare(sql).all() as unknown as T[]) : []);
+    const k = db.prepare(ARCHIVED_KEY_SQL).get() as { n: number; updated: string | null; archived: string | null };
+    const key = `${k.n}|${k.updated}|${k.archived}`;
+    let archived = this.archivedCache;
+    if (!archived || archived.key !== key || archived.schemaKey !== this.schemaKey || nowMs - archived.at >= ARCHIVED_REFRESH_MS) {
+      const live = new Set(rows.map((r) => r.thread_id));
+      archived = {
+        key,
+        schemaKey: this.schemaKey,
+        at: nowMs,
+        agents: all<ThreadRow>(q.archivedThreads)
+          .filter((r) => !live.has(r.thread_id))
+          .map((r) => rowToAgent(r, nowMs)),
+        runs: new Map(all<RunMetricsRow>(q.archivedRunMetrics).map((r) => [r.thread_id, r])),
+        tokens: new Map(all<TokenRow>(q.archivedTokens).map((r) => [r.thread_id, r])),
+      };
+      this.archivedCache = archived;
+      this.archivedReads += 1;
+    }
+    const loops = new Map<string, ToolCallRow[]>();
+    if (q.loop) {
+      const loopStmt: StatementSync = db.prepare(q.loop);
+      for (const row of rows) if (LOOP_STATUSES.has(deriveStatus(row))) loops.set(row.thread_id, loopStmt.all(row.thread_id) as unknown as ToolCallRow[]);
+    }
+    let scheduled: ScheduledTask[] = [];
+    try {
+      scheduled = all<ScheduledRow>(q.scheduled).map(scheduledTask);
+    } catch {
+      scheduled = [];
+    }
+    return {
+      rows,
+      archived,
+      runs: new Map(all<RunMetricsRow>(q.runMetrics).map((r) => [r.thread_id, r])),
+      tokens: new Map(all<TokenRow>(q.tokens).map((r) => [r.thread_id, r])),
+      loops,
+      scheduled,
+      environments: all<EnvironmentRow>(q.environments),
+    };
   }
 
   /**
    * Estado actual. Con T3 cerrado y la BD igual que en la última lectura no abre la BD: recalcula
    * con lo ya leído (el mapa, la hora y el estado de T3 sí se actualizan).
    */
-  snapshot(): Snapshot {
+  snapshot(nowMs = Date.now()): Snapshot {
     try {
       const files = this.filesKey();
       if (!(this.raw && files === this.rawKey && this.t3Running() === false)) {
-        this.raw = this.readRaw();
+        this.raw = this.readRaw(nowMs);
         this.rawKey = files;
       }
-      const snap = this.build(this.raw, Date.now());
+      const snap = this.build(this.raw, nowMs);
       this.lastError = null;
       return snap;
     } catch (error) {
@@ -407,26 +470,29 @@ export class T3Source {
 
   /** Agentes, organización y métricas a partir de lo leído (sin E/S salvo el mapa y los stat). */
   private build(raw: RawData, nowMs: number): Snapshot {
-    const agents = buildTree(raw.rows.map((row) => rowToAgent(row, nowMs)));
+    const live = raw.rows.map((row) => rowToAgent(row, nowMs));
+    const liveIds = new Set(live.map((a) => a.id));
+    const agents = buildTree([...live, ...raw.archived.agents.filter((a) => !liveIds.has(a.id)).map(cloneAgent)]);
     const org = analyzeOrg(agents, this.readMap(), raw.scheduled, (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
     org.environments = raw.environments.map((row) => linkedEnvironment(row, nowMs));
     const orchestratorIds = new Set(org.nodes.map((n) => n.threadId));
     classifyWaits(agents, orchestratorIds, { nowMs, escalateMin: this.escalateMin });
     for (const a of agents) {
-      const r = raw.runs.get(a.id);
+      const r = raw.runs.get(a.id) ?? raw.archived.runs.get(a.id);
       if (r) {
         a.metrics.runs = r.runs;
         a.metrics.firstStartedAt = r.first_started_at;
         a.metrics.lastCompletedAt = r.last_completed_at;
         a.metrics.busyDoneMs = Math.round(r.busy_done_ms ?? 0);
       }
-      const t = raw.tokens.get(a.id);
+      const t = raw.tokens.get(a.id) ?? raw.archived.tokens.get(a.id);
       if (t) a.metrics.tokens = tokensFromRow(t);
       const calls = raw.loops.get(a.id);
       if (calls && LOOP_STATUSES.has(a.status)) a.metrics.loop = detectLoop(calls);
     }
     applyFamilyTokens(agents, orchestratorIds);
-    return { generatedAt: new Date(nowMs).toISOString(), source: this.state(true), agents, org };
+    countArchived(agents, orchestratorIds);
+    return { generatedAt: new Date(nowMs).toISOString(), source: this.state(true), agents, org, archivedTotal: agents.filter((a) => a.archived).length };
   }
 
   /**

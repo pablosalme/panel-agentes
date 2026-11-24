@@ -16,6 +16,7 @@ import { seed } from "./fixtures.ts";
  * http.request para poder mandar rutas y cabeceras que fetch normalizaría.
  */
 let dir = "";
+let dbPath = "";
 let panel: Panel;
 const logs: string[] = [];
 
@@ -24,6 +25,37 @@ interface Reply {
   headers: Record<string, string | string[] | undefined>;
   body: string;
 }
+
+/** Abre /api/events y junta los sucesos SSE que lleguen. */
+function sse(path: string): { events: { event: string; data: unknown }[]; close: () => void; ready: Promise<void> } {
+  const events: { event: string; data: unknown }[] = [];
+  let buffer = "";
+  let close = () => {};
+  const ready = new Promise<void>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port: panel.port, path, headers: { host: `127.0.0.1:${panel.port}` } }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        let i = buffer.indexOf("\n\n");
+        while (i >= 0) {
+          const block = buffer.slice(0, i);
+          buffer = buffer.slice(i + 2);
+          const event = /^event: (.+)$/m.exec(block)?.[1];
+          const data = /^data: (.+)$/m.exec(block)?.[1];
+          if (event && data) events.push({ event, data: JSON.parse(data) });
+          if (event === "snapshot") resolve();
+          i = buffer.indexOf("\n\n");
+        }
+      });
+    });
+    req.on("error", reject);
+    req.end();
+    close = () => req.destroy();
+  });
+  return { events, close: () => close(), ready };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 50));
 
 function raw(path: string, opts: { method?: string; host?: string } = {}): Promise<Reply> {
   return new Promise((resolve, reject) => {
@@ -49,7 +81,7 @@ describe("servidor HTTP (BD inventada)", () => {
 
   before(async () => {
     dir = mkdtempSync(join(tmpdir(), "panel-agentes-server-"));
-    const dbPath = join(dir, "statev2.sqlite");
+    dbPath = join(dir, "statev2.sqlite");
     const writer = new DatabaseSync(dbPath);
     writer.exec("PRAGMA journal_mode = WAL;");
     seed(writer);
@@ -121,6 +153,42 @@ describe("servidor HTTP (BD inventada)", () => {
     const snap = JSON.parse((await raw("/api/snapshot")).body) as { agents: { id: string }[] };
     assert.ok(snap.agents.some((a) => a.id === "orq"));
     assert.equal((await raw("/api/today")).status, 200);
+  });
+
+  it("los archivados solo van a quien los pide; los contadores, siempre", async () => {
+    const base = JSON.parse((await raw("/api/snapshot")).body) as { agents: { id: string }[]; archivedTotal: number };
+    assert.ok(!base.agents.some((a) => a.id === "viejo"), "sin «Ver archivados» no llegan");
+    assert.equal(base.archivedTotal, 1);
+    const full = JSON.parse((await raw("/api/snapshot?archived=1")).body) as { agents: { id: string }[] };
+    assert.ok(full.agents.some((a) => a.id === "viejo"));
+    const one = JSON.parse((await raw("/api/agents?ids=viejo,orq,no-existe")).body) as { agents: { id: string }[] };
+    assert.deepEqual(one.agents.map((a) => a.id).sort(), ["orq", "viejo"], "el detalle de uno se pide aparte");
+    assert.equal((await raw("/api/agents")).status, 400);
+  });
+
+  it("SSE: al archivar un thread, quien no ve archivados lo pierde y quien sí, lo actualiza", async () => {
+    const a = sse("/api/events");
+    const b = sse("/api/events?archived=1");
+    await Promise.all([a.ready, b.ready]);
+    const snapA = a.events[0].data as { agents: { id: string }[] };
+    assert.ok(!snapA.agents.some((x) => x.id === "viejo"));
+    const w = new DatabaseSync(dbPath);
+    try {
+      w.prepare("UPDATE orchestration_v2_projection_threads SET archived_at = ?, updated_at = ? WHERE thread_id = 'roto'").run("2030-05-01T09:00:00.000Z", "2030-05-01T09:30:00.000Z");
+      panel.rebuild();
+      await tick();
+      const patchA = a.events.find((e) => e.event === "patch")?.data as { removes: string[]; upserts: { id: string }[]; archivedTotal?: number };
+      const patchB = b.events.find((e) => e.event === "patch")?.data as { removes: string[]; upserts: { id: string; archived: boolean }[]; archivedTotal?: number };
+      assert.deepEqual(patchA.removes, ["roto"]);
+      assert.equal(patchA.archivedTotal, 2);
+      assert.deepEqual(patchB.removes, []);
+      assert.equal(patchB.upserts.find((x) => x.id === "roto")?.archived, true);
+    } finally {
+      w.prepare("UPDATE orchestration_v2_projection_threads SET archived_at = NULL WHERE thread_id = 'roto'").run();
+      w.close();
+      a.close();
+      b.close();
+    }
   });
 
   it("un fallo al recalcular se registra y no se propaga", () => {

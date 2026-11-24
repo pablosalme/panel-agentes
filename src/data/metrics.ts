@@ -11,7 +11,7 @@ import type { Agent, AgentMetrics, LoopSignal, T3Status, Today, TodayEvent, Toke
 
 // ---------- tokens ----------
 
-/** Fila agregada por thread de la tabla de turnos del proveedor (queries.ts: TOKENS_SQL). */
+/** Fila agregada por thread de la tabla de turnos del proveedor (queries.ts: tokensSql). */
 export interface TokenRow {
   thread_id: string;
   turns: number;
@@ -90,7 +90,7 @@ export function applyFamilyTokens(agents: Agent[], stop: Set<string>): Agent[] {
 
 // ---------- duración ----------
 
-/** Fila agregada por thread de los runs (queries.ts: RUN_METRICS_SQL). */
+/** Fila agregada por thread de los runs (queries.ts: runMetricsSql). */
 export interface RunMetricsRow {
   thread_id: string;
   runs: number;

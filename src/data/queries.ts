@@ -38,7 +38,16 @@ const WAIT_CARDS = "('secret_request','link_request','user_input_request','appro
  */
 const QUESTION_LAST = (kind: string) => `CASE WHEN ${kind} IN ('user_input', 'user_input_request') THEN 1 ELSE 0 END`;
 
-export function threadsSql(s: SchemaView): string {
+/** Qué threads lee una consulta: todos, los no archivados (cada recálculo) o los archivados (en caché). */
+export type ThreadScope = "all" | "live" | "archived";
+
+const SCOPE_WHERE: Record<ThreadScope, string> = {
+  all: "deleted_at IS NULL",
+  live: "deleted_at IS NULL AND archived_at IS NULL",
+  archived: "deleted_at IS NULL AND archived_at IS NOT NULL",
+};
+
+export function threadsSql(s: SchemaView, scope: ThreadScope = "all"): string {
   const tcol = (c: string) => (s.hasColumn(T.threads, c) ? `t.${c}` : "NULL");
   const estado = s.has("estado");
   const actividad = s.has("actividad");
@@ -275,9 +284,18 @@ SELECT
   ${cols.join(",\n  ")}
 FROM ${T.threads} t
 ${joins.join("\n")}
-WHERE t.deleted_at IS NULL
+WHERE t.${SCOPE_WHERE[scope].replace(" AND ", " AND t.")}
 `;
 }
+
+/** Huella barata de los archivados: si cambia, se vuelven a leer (si no, cada minuto). */
+export const ARCHIVED_KEY_SQL = `
+SELECT COUNT(*) AS n, MAX(updated_at) AS updated, MAX(archived_at) AS archived
+FROM ${T.threads}
+WHERE ${SCOPE_WHERE.archived}
+`;
+
+const inScope = (scope: ThreadScope) => (scope === "all" ? "" : `AND thread_id IN (SELECT thread_id FROM ${T.threads} WHERE ${SCOPE_WHERE[scope]})`);
 
 /** Ítems de un thread, del más nuevo al más viejo, con el texto ya recortado. */
 export const TIMELINE_SQL = `
@@ -324,7 +342,7 @@ export const THREADS_SQL = threadsSql(viewOf(fullSchemaInfo()));
 // ---------- métricas ----------
 
 /** Por thread: número de runs, inicio del primero, fin del último y suma de lo que duraron. */
-export const RUN_METRICS_SQL = `
+export const runMetricsSql = (scope: ThreadScope = "all") => `
 SELECT
   thread_id,
   COUNT(*) AS runs,
@@ -333,7 +351,7 @@ SELECT
   SUM(CASE WHEN completed_at IS NOT NULL AND json_extract(payload_json, '$.startedAt') IS NOT NULL
     THEN (julianday(completed_at) - julianday(json_extract(payload_json, '$.startedAt'))) * 86400000 ELSE 0 END) AS busy_done_ms
 FROM ${T.runs}
-WHERE json_extract(payload_json, '$.startedAt') IS NOT NULL
+WHERE json_extract(payload_json, '$.startedAt') IS NOT NULL ${inScope(scope)}
 GROUP BY thread_id
 `;
 
@@ -349,9 +367,10 @@ const tokenSums = `
   SUM(json_extract(payload_json, '$.turnTokenUsage.cachedInputTokens')) AS cached,
   SUM(json_extract(payload_json, '$.turnTokenUsage.outputTokens')) AS output`;
 
-export const TOKENS_SQL = `
+export const tokensSql = (scope: ThreadScope = "all") => `
 SELECT thread_id, ${tokenSums}
 FROM ${T.providerTurns}
+WHERE 1 = 1 ${inScope(scope)}
 GROUP BY thread_id
 `;
 

@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize, sep } from "node:path";
+import { visibleIds } from "./data/model.ts";
 import type { T3Source } from "./data/source.ts";
 import type { Agent, PanelInfo, Snapshot, Today } from "./data/types.ts";
 import type { Notifier } from "./notify.ts";
@@ -16,6 +17,17 @@ export const FORCE_REFRESH_MS = 5000;
 export const RETRY_MS = 2000;
 /** La cronología de hoy se calcula a demanda y se guarda unos segundos (varias pestañas). */
 const TODAY_TTL_MS = 3000;
+/** Máximo de ids por petición a /api/agents. */
+const MAX_IDS = 200;
+
+/** Un navegador conectado por SSE. `archived`: pidió los archivados («Ver archivados»). */
+interface Client {
+  res: ServerResponse;
+  archived: boolean;
+}
+
+/** ¿Pide los archivados? `?archived=1` */
+const wantsArchived = (url: URL) => url.searchParams.get("archived") === "1";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -53,10 +65,12 @@ export class Panel {
   port = 0;
   current: Snapshot;
   private serialized: Map<string, string>;
+  /** Agentes que recibe quien no pide los archivados (los vivos y sus antepasados). */
+  private visible: Set<string>;
   private orgJson: string;
   private lastFingerprint = "";
   private lastBuild = Date.now();
-  private readonly clients = new Set<ServerResponse>();
+  private readonly clients = new Map<ServerResponse, Client>();
   private readonly publicDir: string;
   private readonly notifier: Notifier;
   private readonly panelInfo: PanelInfo;
@@ -73,6 +87,7 @@ export class Panel {
     this.log = opts.log;
     this.current = this.source.snapshot();
     this.serialized = new Map(this.current.agents.map((a) => [a.id, JSON.stringify(a)]));
+    this.visible = visibleIds(this.current.agents);
     this.orgJson = JSON.stringify(this.current.org);
     this.server = createServer((req, res) => this.handle(req, res));
   }
@@ -102,7 +117,7 @@ export class Panel {
   close(): Promise<void> {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
-    for (const res of this.clients) res.end();
+    for (const res of this.clients.keys()) res.end();
     this.clients.clear();
     return new Promise((resolve) => {
       this.server.close(() => {
@@ -137,12 +152,15 @@ export class Panel {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
-  private broadcast(event: string, data: unknown): void {
-    for (const res of this.clients) this.send(res, event, data);
+  private heartbeat(): void {
+    for (const res of this.clients.keys()) res.write(": latido\n\n");
   }
 
-  private heartbeat(): void {
-    for (const res of this.clients) res.write(": latido\n\n");
+  /** El estado tal y como lo recibe un navegador: sin archivados salvo que los pida. */
+  snapshotFor(archived: boolean): Snapshot {
+    const current = this.current;
+    const agents = archived ? current.agents : current.agents.filter((a) => this.visible.has(a.id));
+    return { ...current, agents, panel: this.panelInfo };
   }
 
   rebuild(): void {
@@ -156,6 +174,13 @@ export class Panel {
       if (this.serialized.get(agent.id) !== json) upserts.push(agent);
     }
     const removes = next.source.ok ? [...this.serialized.keys()].filter((id) => !nextSerialized.has(id)) : [];
+    // Lo mismo para quien no pide los archivados: lo que entra en su conjunto (aunque no haya
+    // cambiado) se le manda y lo que sale (por ejemplo, al archivarse) se le quita.
+    const prevVisible = this.visible;
+    const nextVisible = next.source.ok ? visibleIds(next.agents) : prevVisible;
+    const changed = new Set(upserts.map((a) => a.id));
+    const baseUpserts = next.source.ok ? next.agents.filter((a) => nextVisible.has(a.id) && (changed.has(a.id) || !prevVisible.has(a.id))) : [];
+    const baseRemoves = next.source.ok ? [...prevVisible].filter((id) => !nextVisible.has(id)) : [];
     const nextOrgJson = next.source.ok ? JSON.stringify(next.org) : this.orgJson;
     const orgChanged = nextOrgJson !== this.orgJson;
     this.orgJson = nextOrgJson;
@@ -165,8 +190,10 @@ export class Panel {
       next.source.error !== prev.source.error ||
       next.source.t3Running !== prev.source.t3Running ||
       next.source.schema?.summary !== prev.source.schema?.summary;
+    const archivedChanged = next.source.ok && next.archivedTotal !== prev.archivedTotal;
     if (next.source.ok) {
       this.serialized = nextSerialized;
+      this.visible = nextVisible;
       this.current = next;
     } else {
       this.current = { ...prev, generatedAt: next.generatedAt, source: next.source };
@@ -174,10 +201,29 @@ export class Panel {
     this.logSchema();
     this.notifyWaits();
     const current = this.current;
-    if (upserts.length || removes.length || sourceChanged || orgChanged) {
-      this.broadcast("patch", { generatedAt: current.generatedAt, source: current.source, upserts, removes, ...(orgChanged ? { org: current.org } : {}) });
-    } else {
-      this.broadcast("tick", { generatedAt: next.generatedAt, source: current.source });
+    const common = {
+      generatedAt: current.generatedAt,
+      source: current.source,
+      ...(orgChanged ? { org: current.org } : {}),
+      ...(archivedChanged ? { archivedTotal: current.archivedTotal } : {}),
+    };
+    const variants = {
+      full: { upserts, removes },
+      base: { upserts: baseUpserts, removes: baseRemoves },
+    };
+    const text = new Map<string, string>();
+    for (const [res, client] of this.clients) {
+      const which = client.archived ? "full" : "base";
+      const v = variants[which];
+      let payload = text.get(which);
+      if (payload === undefined) {
+        payload =
+          v.upserts.length || v.removes.length || sourceChanged || orgChanged || archivedChanged
+            ? `event: patch\ndata: ${JSON.stringify({ ...common, ...v })}\n\n`
+            : `event: tick\ndata: ${JSON.stringify({ generatedAt: next.generatedAt, source: current.source })}\n\n`;
+        text.set(which, payload);
+      }
+      res.write(payload);
     }
   }
 
@@ -200,10 +246,16 @@ export class Panel {
     }
   }
 
+  /**
+   * Cronología de hoy. Lleva en `extra` los agentes archivados que salen en ella (quien no pide
+   * los archivados no los tiene y si no, saldrían como «ya no existe»).
+   */
   private todayCached(): Today {
     if (this.todayCache && Date.now() - this.todayCache.at < TODAY_TTL_MS) return this.todayCache.data;
     const agents = new Map(this.current.agents.map((a) => [a.id, a]));
     const data = this.source.today(agents, new Set(this.current.org.nodes.map((n) => n.threadId)));
+    const ids = new Set(data.events.map((e) => e.threadId).filter((id) => !this.visible.has(id)));
+    data.extra = [...ids].map((id) => agents.get(id)).filter((a): a is Agent => a !== undefined);
     this.todayCache = { at: Date.now(), data };
     return data;
   }
@@ -283,14 +335,27 @@ export class Panel {
       }
       res.on("error", () => this.clients.delete(res));
       res.write("retry: 2000\n\n");
-      this.send(res, "snapshot", { ...this.current, panel: this.panelInfo });
-      this.clients.add(res);
+      const archived = wantsArchived(url);
+      this.send(res, "snapshot", this.snapshotFor(archived));
+      this.clients.set(res, { res, archived });
       req.on("close", () => this.clients.delete(res));
       return;
     }
 
     if (url.pathname === "/api/snapshot") {
-      this.json(res, 200, { ...this.current, panel: this.panelInfo });
+      this.json(res, 200, this.snapshotFor(wantsArchived(url)));
+      return;
+    }
+
+    if (url.pathname === "/api/agents") {
+      // Agentes concretos, archivados incluidos: el detalle de uno o los hijos archivados de otro.
+      const ids = (url.searchParams.get("ids") ?? "").split(",").filter(Boolean);
+      if (!ids.length || ids.length > MAX_IDS) {
+        this.json(res, 400, { error: `ids: entre 1 y ${MAX_IDS}, separados por comas` });
+        return;
+      }
+      const wanted = new Set(ids);
+      this.json(res, 200, { agents: this.current.agents.filter((a) => wanted.has(a.id)) });
       return;
     }
 

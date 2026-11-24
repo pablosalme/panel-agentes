@@ -39,7 +39,7 @@ PANEL_PORT=4518 npm start    # Ctrl+C lo para; el 4517 lo usa el servicio
 - Escucha solo en `127.0.0.1`.
 - Otras rutas: `T3_DB=/ruta/statev2.sqlite` o `T3_USERDATA=/ruta/userdata` si T3 guarda los datos en otro sitio; `PANEL_AGENTES_DIR=/ruta` si las reglas y el estado de los orquestadores no están en `~/.agentes`.
 - Comprobaciones: `npm test`, `npm run typecheck`, `npm run lint` (o todo junto con `npm run check`).
-- Rutas HTTP (todas GET): `/` (panel), `/api/events` (SSE en vivo), `/api/snapshot`, `/api/timeline?thread=…`, `/api/today` y `/api/health` (salud, esquema, esperas y notificaciones).
+- Rutas HTTP (todas GET): `/` (panel), `/api/events` (SSE en vivo), `/api/snapshot`, `/api/agents?ids=a,b` (agentes concretos, archivados incluidos), `/api/timeline?thread=…`, `/api/today` y `/api/health` (salud, esquema, esperas y notificaciones). `/api/events` y `/api/snapshot` no llevan los archivados salvo con `?archived=1`.
 
 ## Qué muestra
 
@@ -51,7 +51,7 @@ Tres vistas (iconos arriba a la derecha): mapa, kanban y Hoy.
   - **Una ficha por orquestador**, en el orden del mapa: ámbito (`marca/` atenuado + `web`), proyecto, modelo, tarea programada si tiene, y el resumen de sus hijos con barra de colores y texto («1 en curso · 1 hecho», como lo escriben los orquestadores) más los archivados contados aparte. Debajo, sus hijos vivos con los subagentes anidados (4 y «Ver más»). Franja verde si algo de la familia trabaja, ámbar con campana si algo te espera, atenuada con «parado 4 d» si lleva más de 48 h quieta, un icono si tiene avisos y un pin si está fijado en T3 (dato neutro: desfijar un orquestador es una decisión, no un aviso).
   - **Sin orquestador**: threads de nivel superior que no cuelgan de ninguno.
   - **Entornos enlazados** (solo si hay alguno): etiqueta, permisos, estado (enlazado, con error, caducado, aislado o sin contacto reciente), último contacto, caducidad y la categoría del último error. Sus threads no se ven (ver «Entornos enlazados»).
-  - Los archivados no se ven, pero se cuentan en cada ficha y al pie («307 archivados ocultos · mostrar»).
+  - Los archivados no se ven, pero se cuentan en cada ficha y al pie («307 archivados ocultos · mostrar»). Los cuenta el servidor: el navegador solo los recibe con «Ver archivados» (o, uno a uno, al abrir su detalle, los hijos archivados de un detalle o los que salen en «Hoy»).
 - **Hoy** (icono de calendario): la cronología del día desde las 00:00, de lo más nuevo a lo más viejo. Qué arrancó (threads creados hoy), qué terminó (el último run completado de cada thread, con su duración; «terminó un turno» si es de nivel superior), qué falló (cada run fallido, con el error enmascarado) y qué esperó a Pablo o a su orquestador (cada petición, con lo que tardó en resolverse o «sigue pendiente»). Arriba, los totales del día como filtros (se pueden sumar) y los tokens de hoy. Respeta los filtros de proyecto, proveedor, tipo y búsqueda; clic en un suceso abre el detalle. Se refresca con cada cambio (como mucho cada 3 s) y cada minuto.
 - **Contadores** grandes por estado arriba: En cola, Trabajando (incluye a quien espera a sus hijos), Esperándote, En pausa, Hecho y Error. Esperándote cuenta solo lo que te espera **a ti** y late si hay algo; al lado, en pequeño, «+N» son los hijos que **esperan a su orquestador** (ver «Qué te espera»). En escritorio y tableta, clic en uno para ver solo esa columna (se pueden sumar varios); en el kanban en móvil son las pestañas.
 - **Chips de proyecto** con su color y cuántos threads tiene; clic para filtrar.
@@ -100,6 +100,7 @@ Se evaluaron dos opciones:
 2. **`~/.t3/userdata/statev2.sqlite` en solo lectura**. Elegida porque:
    - Es lo que el propio servidor de T3 usa para responder a `t3_thread_list`: las tablas `orchestration_v2_projection_*` ya tienen threads, runs, ítems, peticiones pendientes y subagentes, con un esquema versionado por migraciones.
    - No necesita credenciales ni tocar el servidor de T3.
+   - Los archivados (316 de 336 threads el 2026-11-24) se leen aparte y se guardan en memoria: se releen solo si cambia su huella (cuántos hay, su última actualización y su último archivado) o cada minuto. Medido con la BD real: el recálculo pasó de 27 ms a 8 ms (58 ms la vez por minuto que se releen), y el estado que recibe el navegador sin «Ver archivados», de 543 KB a 57 KB.
    - Los cambios se detectan sin abrir la BD: `stat` (inodo, tamaño y fecha) de `statev2.sqlite` y de su `-wal`, del mapa y de `server-runtime.json`, más si el proceso de T3 sigue vivo, cada 500 ms. Con cambios se recalcula y se envía al navegador por SSE solo lo que cambió. Cada 5 s se recalcula igualmente (con T3 cerrado, sin abrir la BD).
 
 El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y `derivePendingBackgroundWork` de su bundle): run activo, último run «presentado» y trabajo en segundo plano que lo mantiene en `waiting`. Verificado el 2026-11-23: los 51 threads no archivados dieron el mismo estado que `t3_thread_list` uno a uno. Los subagentes nativos (sin runs) toman el estado del ítem `subagent` de su padre.

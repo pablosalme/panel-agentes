@@ -5,6 +5,8 @@ import {
   buildTree,
   classifyWait,
   classifyWaits,
+  cloneAgent,
+  countArchived,
   DEFAULT_ESCALATE_MIN,
   deriveStatus,
   escalateMinFromEnv,
@@ -15,6 +17,7 @@ import {
   shortToolName,
   statusToColumn,
   summarizeItem,
+  visibleIds,
   waitRank,
 } from "../src/data/model.ts";
 import type { ThreadRow } from "../src/data/types.ts";
@@ -308,6 +311,48 @@ describe("buildTree", () => {
     );
     const byId = new Map(cyc.map((a) => [a.id, a]));
     assert.deepEqual([...familyOf(byId, "a")].sort(), ["a", "b"]);
+  });
+});
+
+describe("archivados", () => {
+  const arch = { archived_at: "2030-01-01T00:00:00.000Z" };
+  const kid = (id: string, parent: string, extra: Partial<ThreadRow> = {}) => rowToAgent(row({ thread_id: id, parent_thread_id: parent, relationship: "subagent", creation_source: "mcp", ...extra }));
+  const tree = () =>
+    buildTree([
+      rowToAgent(row({ thread_id: "orq", title: "Orquestador · a" })),
+      kid("h-vivo", "orq"),
+      kid("h-arch", "orq", arch),
+      kid("n-arch", "h-vivo", arch),
+      kid("n-vivo-bajo-arch", "h-arch"),
+      rowToAgent(row({ thread_id: "otro-orq", title: "Orquestador · b", parent_thread_id: "orq", relationship: "subagent" })),
+      kid("de-otro", "otro-orq", arch),
+      rowToAgent(row({ thread_id: "suelto-arch", ...arch })),
+    ]);
+
+  it("countArchived: hijos directos y descendientes sin cruzar a otro orquestador", () => {
+    const agents = countArchived(tree(), new Set(["orq", "otro-orq"]));
+    const by = new Map(agents.map((a) => [a.id, a]));
+    assert.equal(by.get("orq")?.archivedKids, 1);
+    assert.equal(by.get("orq")?.archivedBelow, 2, "h-arch y n-arch; no el de otro orquestador");
+    assert.equal(by.get("otro-orq")?.archivedBelow, 1);
+    assert.equal(by.get("h-vivo")?.archivedKids, 1);
+  });
+
+  it("visibleIds: los vivos y sus antepasados archivados, nada más", () => {
+    const ids = visibleIds(tree());
+    assert.deepEqual([...ids].sort(), ["h-arch", "h-vivo", "n-vivo-bajo-arch", "orq", "otro-orq"]);
+  });
+
+  it("cloneAgent: lo que cambia un recálculo no toca la copia en caché", () => {
+    const base = rowToAgent(row({ thread_id: "x", parent_thread_id: "no-existe", relationship: "subagent", pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:00:00.000Z" }));
+    const copy = cloneAgent(base);
+    buildTree([copy]);
+    classifyWaits([copy], new Set());
+    copy.metrics.runs = 9;
+    assert.equal(base.parentId, "no-existe");
+    assert.equal(base.metrics.runs, 0);
+    assert.equal(copy.orphan, true);
+    assert.equal(base.waitingOnUser?.reason, "");
   });
 });
 

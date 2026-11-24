@@ -98,8 +98,12 @@ function plural(n, one, many) {
 // ---------- estado ----------
 
 const store = {
-  /** @type {Map<string, Agent>} */
+  /** Lo que manda el servidor: sin archivados salvo con «Ver archivados». @type {Map<string, Agent>} */
   agents: new Map(),
+  /** Archivados pedidos a demanda (detalle, hijos archivados, «Hoy»). @type {Map<string, Agent>} */
+  extra: new Map(),
+  /** Archivados en total (los cuenta el servidor). */
+  archivedTotal: 0,
   /** @type {SourceState | null} */
   source: null,
   /** @type {Org | null} */
@@ -169,7 +173,8 @@ function loadPrefs() {
 function savePrefs() {
   try {
     const { text: _text, ...rest } = prefs;
-    if (store.agents.size) {
+    // Solo con todos los agentes a la vista (sin archivados, faltarían los suyos).
+    if (store.agents.size && prefs.archived) {
       rest.folded = Object.fromEntries(Object.entries(rest.folded).filter(([id]) => store.agents.has(id)));
     }
     localStorage.setItem("panel-agentes", JSON.stringify(rest));
@@ -304,6 +309,35 @@ function isActive(a) {
   return LIVE.has(a.status) || a.waitingOnUser !== null;
 }
 
+/** Un agente por id: de los recibidos o de los archivados pedidos a demanda. @param {string | null | undefined} id */
+function getAgent(id) {
+  return id ? (store.agents.get(id) ?? store.extra.get(id)) : undefined;
+}
+
+/** Ids pedidos y aún sin respuesta. @type {Set<string>} */
+const pendingIds = new Set();
+
+/**
+ * Pide al servidor los agentes que falten (archivados que no llegan por SSE) y repinta al tenerlos.
+ * @param {(string | null | undefined)[]} ids
+ */
+async function ensureAgents(ids) {
+  const missing = /** @type {string[]} */ ([...new Set(ids)].filter((id) => typeof id === "string" && id && !getAgent(id) && !pendingIds.has(id)));
+  if (!missing.length) return;
+  for (const id of missing) pendingIds.add(id);
+  try {
+    const res = await fetch(`/api/agents?ids=${missing.slice(0, 200).map(encodeURIComponent).join(",")}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = /** @type {{ agents: Agent[] }} */ (await res.json());
+    for (const a of body.agents) if (!store.agents.has(a.id)) store.extra.set(a.id, a);
+  } catch {
+    // sin conexión: se reintentará al repintar
+  } finally {
+    for (const id of missing) pendingIds.delete(id);
+    render();
+  }
+}
+
 /** @param {Agent} a */
 function matches(a) {
   if (!prefs.archived && a.archived) return false;
@@ -326,7 +360,7 @@ function rootOf(a) {
   const seen = new Set();
   while (cur.parentId && !seen.has(cur.id)) {
     seen.add(cur.id);
-    const parent = store.agents.get(cur.parentId);
+    const parent = getAgent(cur.parentId);
     if (!parent) break;
     cur = parent;
   }
@@ -371,7 +405,7 @@ function waitsOrq(a) {
 
 /** «orquestador» si el padre lo es; si no, «padre». @param {Agent} a */
 function parentWord(a) {
-  const parent = a.parentId ? store.agents.get(a.parentId) : undefined;
+  const parent = getAgent(a.parentId);
   return parent && (parent.kind === "orquestador" || orgNode(parent.id)) ? "orquestador" : "padre";
 }
 
@@ -475,7 +509,7 @@ function fillCard(el, a, foldable, folded) {
     .join(" ");
   el.dataset.col = a.column;
   el.setAttribute("aria-label", `${KIND_LABEL[a.kind]}: ${a.title}. ${a.waitingOnUser ? waitLabel(a) : STATUS_LABEL[a.status] ?? a.status}`);
-  const parent = a.parentId ? store.agents.get(a.parentId) : undefined;
+  const parent = getAgent(a.parentId);
   const node = orgNode(a.id);
   const roleLabel = node?.role === "supervisor" ? "Supervisor" : node?.role === "general" ? "Orquestador general" : KIND_LABEL[a.kind];
   const kindTitle = `${roleLabel}${parent ? ` de «${parent.title}»` : ""}${a.orphan ? " (su padre ya no existe)" : ""}`;
@@ -902,7 +936,8 @@ function laneTree(a, show, stop, depth) {
  */
 function laneEl(a, node, roots, all, stop) {
   const live = all.filter((k) => !k.archived);
-  const archivedN = all.length - live.length;
+  // Los archivados los cuenta el servidor: el navegador solo los tiene con «Ver archivados».
+  const archivedN = a.archivedBelow ?? all.length - live.length;
   const sum = kidsSummary(live);
   const familyActive = isActive(a) || live.some(isActive);
   const last = [a, ...all].reduce((m, k) => (k.lastActivityAt > m ? k.lastActivityAt : m), "");
@@ -935,7 +970,7 @@ function laneEl(a, node, roots, all, stop) {
   sub.push(providerChip(a));
   const famTokens = a.metrics.familyTokens ?? a.metrics.tokens;
   if (famTokens && tokenTotal(famTokens)) {
-    const scope = a.metrics.familyTokens ? `Tokens de la familia (${plural(all.length + 1, "thread", "threads")})` : "Tokens";
+    const scope = a.metrics.familyTokens ? `Tokens de la familia (${plural(live.length + archivedN + 1, "thread", "threads")})` : "Tokens";
     sub.push(h("span", { class: "chip plain tok", title: `${scope}: ${tokensText(famTokens)}` }, [icon("coins"), fmtTokens(famTokens)]));
   }
   for (const t of tasks) {
@@ -1071,7 +1106,7 @@ function renderOrg() {
 
   // Threads de nivel superior que no cuelgan de ningún orquestador.
   const loose = /** @type {Agent[]} */ ([...store.agents.values()].filter((a) => !a.parentId && !stop.has(a.id) && (show(a) || descendants(a, stop).some(show)))).sort(laneOrder);
-  const archivedTotal = [...store.agents.values()].filter((a) => a.archived).length;
+  const archivedTotal = store.archivedTotal;
 
   /** @param {{ key: string, sig: string, make: () => HTMLElement }} e */
   const reuse = (e) => {
@@ -1114,7 +1149,7 @@ function renderOrg() {
               {},
               warns.map((w) =>
                 h("li", {}, [
-                  w.threadId && store.agents.has(w.threadId)
+                  w.threadId
                     ? h("button", { type: "button", onclick: () => select(/** @type {string} */ (w.threadId)) }, [icon(WARN_ICON[w.kind] ?? "alert"), w.text])
                     : h("span", {}, [icon(WARN_ICON[w.kind] ?? "alert"), w.text]),
                 ]),
@@ -1140,7 +1175,7 @@ function renderOrg() {
   if (archivedTotal && !prefs.archived) {
     parts.push(
       h("p", { class: "org-foot" }, [
-        h("button", { type: "button", class: "btn", onclick: () => { prefs.archived = true; savePrefs(); syncControls(); render(); } }, [icon("archive"), `${archivedTotal} archivados ocultos · mostrar`]),
+        h("button", { type: "button", class: "btn", onclick: () => { prefs.archived = true; savePrefs(); syncControls(); reconnect(); render(); } }, [icon("archive"), `${archivedTotal} archivados ocultos · mostrar`]),
       ]),
     );
   }
@@ -1167,6 +1202,7 @@ async function loadToday() {
     const res = await fetch("/api/today");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     todayState.data = /** @type {Today} */ (await res.json());
+    for (const a of todayState.data.extra ?? []) if (!store.agents.has(a.id)) store.extra.set(a.id, a);
     todayState.error = "";
   } catch (error) {
     todayState.error = `No se pudo cargar «Hoy» (${error instanceof Error ? error.message : String(error)}). Se reintentará.`;
@@ -1204,7 +1240,7 @@ function todayText(e, a) {
   const child = a && (a.kind === "hijo" || a.kind === "subagente");
   switch (e.kind) {
     case "start":
-      return a?.parentId ? `Arrancó (${KIND_LABEL[a.kind].toLowerCase()} de «${store.agents.get(a.parentId)?.title ?? "?"}»)` : "Arrancó";
+      return a?.parentId ? `Arrancó (${KIND_LABEL[a.kind].toLowerCase()} de «${getAgent(a.parentId)?.title ?? "?"}»)` : "Arrancó";
     case "done":
       return `${child ? "Terminó" : "Terminó un turno"}${e.durationMs != null ? ` en ${fmtDur(e.durationMs)}` : ""}`;
     case "fail":
@@ -1239,7 +1275,7 @@ function renderToday() {
     todayEl.replaceChildren(h("p", { class: "empty" }, [todayState.error || "Cargando…"]));
     return;
   }
-  const events = data.events.filter((e) => todayMatches(store.agents.get(e.threadId)));
+  const events = data.events.filter((e) => todayMatches(getAgent(e.threadId)));
   /** @type {Record<string, number>} */
   const counts = { start: 0, done: 0, fail: 0, waitPablo: 0, waitOrq: 0 };
   for (const e of events) counts[todayKind(e)] += 1;
@@ -1268,7 +1304,7 @@ function renderToday() {
   if (data.tokens) chips.push(h("span", { class: "tchip static", title: `Tokens de hoy (todos los threads): ${tokensText(data.tokens)}` }, [icon("coins"), h("b", {}, [fmtTokens(data.tokens)])]));
 
   const rows = shown.map((e) => {
-    const a = store.agents.get(e.threadId);
+    const a = getAgent(e.threadId);
     const k = /** @type {{ id: string, label: string, icon: string, col: string }} */ (TODAY_KINDS.find((x) => x.id === todayKind(e)));
     return h("li", { class: `ev${store.selected === e.threadId ? " selected" : ""}`, "data-col": k.col, "data-kind": k.id }, [
       h("span", { class: "ev-time", title: fullDate(e.at) }, [clock(e.at)]),
@@ -1325,6 +1361,7 @@ function select(id) {
   scrim.hidden = !open || mqDesktop.matches;
   document.body.classList.toggle("detail-open", open);
   if (id) {
+    if (!getAgent(id)) void ensureAgents([id]);
     if (timelineState.id !== id) {
       timelineState.id = id;
       timelineState.items = [];
@@ -1449,21 +1486,28 @@ function closeButton() {
 
 function renderDetail() {
   const id = store.selected;
-  const a = id ? store.agents.get(id) : undefined;
+  const a = getAgent(id);
   if (!id) return;
   if (!a) {
-    detailInner.replaceChildren(h("div", { class: "d-head" }, [h("h2", {}, ["Este agente ya no está en T3"]), closeButton()]));
+    const loading = pendingIds.has(id);
+    detailInner.replaceChildren(h("div", { class: "d-head" }, [h("h2", {}, [loading ? "Cargando…" : "Este agente ya no está en T3"]), closeButton()]));
     return;
   }
   const info = providerInfo(a.provider);
-  const parent = a.parentId ? store.agents.get(a.parentId) : undefined;
+  const parent = getAgent(a.parentId);
+  // Un padre archivado no llega por SSE: se pide (y luego el suyo, al repintar).
+  if (a.parentId && !parent) void ensureAgents([a.parentId]);
   const root = rootOf(a);
   const env = store.source?.environmentId;
   const t3Link = env ? `t3-thread://v2/${encodeURIComponent(env)}/${a.id}` : null;
-  const allKids = /** @type {Agent[]} */ (a.childIds.map((cid) => store.agents.get(cid)).filter(Boolean));
+  const allKids = /** @type {Agent[]} */ (a.childIds.map((cid) => getAgent(cid)).filter(Boolean));
   const byRecent = (/** @type {Agent} */ x, /** @type {Agent} */ y) => waitRank(x) - waitRank(y) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.lastActivityAt.localeCompare(x.lastActivityAt);
   const kids = allKids.filter((k) => !k.archived).sort(byRecent);
   const archivedKids = allKids.filter((k) => k.archived).sort(byRecent);
+  // Los hijos archivados se piden al abrir su sección (sin «Ver archivados» no llegan por SSE).
+  const archivedKidsN = Math.max(a.archivedKids ?? 0, archivedKids.length);
+  const loadArchivedKids = () => void ensureAgents(a.childIds.filter((cid) => !getAgent(cid)));
+  if (detailOpen.archived && archivedKids.length < archivedKidsN) loadArchivedKids();
   const live = LIVE.has(a.status);
   const nowText = a.status === "waiting" && a.pendingChildren ? `Esperando a ${plural(a.pendingChildren, "hijo", "hijos")}${a.now?.text ? ` · ${a.now.text}` : ""}` : a.now?.text ?? "Sin actividad";
 
@@ -1537,10 +1581,10 @@ function renderDetail() {
       t3Link ? h("div", { class: "d-actions" }, [h("a", { class: "btn primary", href: t3Link, title: "Abre este thread en T3 Code" }, [icon("external"), "Abrir en T3"])]) : null,
       relations.length ? h("div", { class: "d-section" }, [h("h3", {}, [icon("branch"), "Padre"]), h("div", { class: "rel-list" }, relations)]) : null,
       kids.length ? h("div", { class: "d-section" }, [h("h3", {}, [icon("branch"), `Hijos · ${kids.length}`]), h("div", { class: "rel-list" }, kids.map((k) => buildCard(k)))]) : null,
-      archivedKids.length
-        ? h("details", { class: "d-section", ...(detailOpen.archived ? { open: true } : {}), ontoggle: (/** @type {Event} */ e) => { detailOpen.archived = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; } }, [
-            h("summary", {}, [icon("chevron"), icon("archive"), `Hijos archivados · ${archivedKids.length}`]),
-            h("div", { class: "rel-list", style: { "margin-top": "8px" } }, archivedKids.map((k) => buildCard(k))),
+      archivedKidsN
+        ? h("details", { class: "d-section", ...(detailOpen.archived ? { open: true } : {}), ontoggle: (/** @type {Event} */ e) => { detailOpen.archived = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; if (detailOpen.archived) loadArchivedKids(); } }, [
+            h("summary", {}, [icon("chevron"), icon("archive"), `Hijos archivados · ${archivedKidsN}`]),
+            h("div", { class: "rel-list", style: { "margin-top": "8px" } }, archivedKids.length ? archivedKids.map((k) => buildCard(k)) : [h("p", { class: "d-note" }, ["Cargando…"])]),
           ])
         : null,
       h("div", { class: "d-section" }, [
@@ -1774,21 +1818,38 @@ function refreshTimelineIfNeeded(upserts) {
   void loadTimeline(false);
 }
 
+/** @type {EventSource | null} */
+let events = null;
+/** Con qué valor de «Ver archivados» se abrió la conexión. */
+let eventsArchived = false;
+
+/** Reabre la conexión si cambió «Ver archivados» (el servidor solo manda los archivados si se piden). */
+function reconnect() {
+  if (events && eventsArchived === prefs.archived) return;
+  events?.close();
+  connect();
+}
+
 function connect() {
-  const es = new EventSource("/api/events");
+  eventsArchived = prefs.archived;
+  const es = new EventSource(prefs.archived ? "/api/events?archived=1" : "/api/events");
+  events = es;
   es.addEventListener("open", () => {
     store.conn = "live";
     renderStatus();
   });
   es.addEventListener("error", () => {
+    if (events !== es) return;
     store.conn = "reconnecting";
     renderStatus();
-    if (es.readyState === EventSource.CLOSED) setTimeout(connect, 2000);
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => events === es && connect(), 2000);
   });
   es.addEventListener("snapshot", (ev) => {
     const snap = /** @type {Snapshot} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
     store.conn = "live";
     store.agents = new Map(snap.agents.map((a) => [a.id, a]));
+    store.extra.clear();
+    store.archivedTotal = snap.archivedTotal ?? snap.agents.filter((a) => a.archived).length;
     store.source = snap.source;
     store.org = snap.org ?? null;
     store.panel = snap.panel ?? null;
@@ -1799,10 +1860,14 @@ function connect() {
     if (timelineState.id) void loadTimeline(false);
   });
   es.addEventListener("patch", (ev) => {
-    const patch = /** @type {{ generatedAt: string, source: SourceState, upserts: Agent[], removes: string[], org?: Org }} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
-    for (const a of patch.upserts) store.agents.set(a.id, a);
+    const patch = /** @type {{ generatedAt: string, source: SourceState, upserts: Agent[], removes: string[], org?: Org, archivedTotal?: number }} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
+    for (const a of patch.upserts) {
+      store.agents.set(a.id, a);
+      store.extra.delete(a.id);
+    }
     for (const id of patch.removes) store.agents.delete(id);
     if (patch.org) store.org = patch.org;
+    if (patch.archivedTotal !== undefined) store.archivedTotal = patch.archivedTotal;
     store.source = patch.source;
     store.generatedAt = patch.generatedAt;
     if (patch.upserts.length || patch.removes.length) store.lastChangeAt = Date.now();
@@ -1895,6 +1960,7 @@ function bindControls() {
       prefs[key] = el.checked;
       orderMemo.clear();
       savePrefs();
+      if (key === "archived") reconnect();
       render();
     });
   }

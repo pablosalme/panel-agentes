@@ -183,6 +183,46 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.deepEqual(today.missing, []);
   });
 
+  it("archivados: en caché; se releen si cambia su huella o pasa un minuto", () => {
+    const source = new T3Source(dir, agentesDir);
+    const t = Date.parse("2030-05-01T10:00:00.000Z");
+    const first = source.snapshot(t);
+    assert.equal(source.archivedReads, 1);
+    assert.equal(first.archivedTotal, 1);
+    assert.equal(first.agents.find((a) => a.id === "viejo")?.archived, true, "siguen en el snapshot del servidor");
+    source.snapshot(t + 5000);
+    assert.equal(source.archivedReads, 1, "sin cambios: no se releen");
+    writer.prepare("UPDATE orchestration_v2_projection_threads SET archived_at = ?, updated_at = ? WHERE thread_id = 'roto'").run(T0, "2030-05-01T10:00:05.000Z");
+    try {
+      const after = source.snapshot(t + 10_000);
+      assert.equal(source.archivedReads, 2, "al archivar uno cambia la huella");
+      assert.equal(after.agents.find((a) => a.id === "roto")?.archived, true);
+      assert.equal(after.agents.filter((a) => a.id === "roto").length, 1, "sin duplicados");
+      assert.equal(after.archivedTotal, 2);
+    } finally {
+      writer.prepare("UPDATE orchestration_v2_projection_threads SET archived_at = NULL, updated_at = ? WHERE thread_id = 'roto'").run(T0);
+    }
+    const back = source.snapshot(t + 15_000);
+    assert.equal(source.archivedReads, 3, "al desarchivar, también");
+    assert.equal(back.agents.find((a) => a.id === "roto")?.archived, false);
+    source.snapshot(t + 15_000 + 60_000);
+    assert.equal(source.archivedReads, 4, "y como mucho cada minuto aunque no cambie");
+  });
+
+  it("cuenta los archivados de cada ficha (hijos y descendientes) en el servidor", () => {
+    writer.prepare("UPDATE orchestration_v2_projection_threads SET archived_at = ? WHERE thread_id = 'hijo-2'").run(T0);
+    try {
+      const source = new T3Source(dir, agentesDir);
+      const snap = source.snapshot();
+      const orq = snap.agents.find((a) => a.id === "orq");
+      assert.equal(orq?.archivedKids, 1);
+      assert.equal(orq?.archivedBelow, 1);
+      assert.equal(snap.agents.find((a) => a.id === "hijo-1")?.archivedBelow, 0);
+    } finally {
+      writer.prepare("UPDATE orchestration_v2_projection_threads SET archived_at = NULL WHERE thread_id = 'hijo-2'").run();
+    }
+  });
+
   it("con varias peticiones pendientes elige la más restrictiva aunque sea más vieja", () => {
     const req = writer.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, 'hijo-1', 'n', NULL, ?, 'pending', ?, NULL, '{}')");
     req.run("q-aprob", "command", "2030-05-01T09:00:30.000Z");
