@@ -10,7 +10,6 @@ import {
   DEFAULT_ESCALATE_MIN,
   deriveStatus,
   escalateMinFromEnv,
-  familyOf,
   oneLine,
   pendingChildrenCount,
   rowToAgent,
@@ -36,8 +35,6 @@ function row(overrides: Partial<ThreadRow> = {}): ThreadRow {
     model: "modelo-x",
     parent_thread_id: null,
     relationship: null,
-    root_thread_id: "t-1",
-    side_chat: null,
     creation_source: "web",
     created_by: "user",
     pinned_at: null,
@@ -63,7 +60,6 @@ function row(overrides: Partial<ThreadRow> = {}): ThreadRow {
     waiting_card_id: null,
     bg_subagents: 0,
     bg_tools: 0,
-    bg_commands: 0,
     provider_bg_tasks_json: null,
     item_count: 3,
     last_item_type: null,
@@ -110,7 +106,6 @@ describe("deriveStatus", () => {
   });
 
   it("comandos y monitores en segundo plano no retienen la finalización", () => {
-    assert.equal(deriveStatus(row({ presented_status: "completed", bg_commands: 1 })), "completed");
     assert.equal(
       deriveStatus(row({ presented_status: "completed", provider_bg_tasks_json: JSON.stringify([{ kind: "monitor" }]) })),
       "completed",
@@ -295,13 +290,6 @@ describe("buildTree", () => {
     assert.equal(byId.get("h1")?.orphan, false);
   });
 
-  it("la familia incluye ancestros y descendientes, no a los hermanos ajenos", () => {
-    const byId = new Map(agents().map((a) => [a.id, a]));
-    assert.deepEqual([...familyOf(byId, "h1")].sort(), ["h1", "orq", "s1"]);
-    assert.deepEqual([...familyOf(byId, "orq")].sort(), ["h1", "h2", "orq", "s1"]);
-    assert.deepEqual([...familyOf(byId, "suelto")], ["suelto"]);
-  });
-
   it("no se cuelga con ciclos", () => {
     const cyc = buildTree(
       [
@@ -310,7 +298,9 @@ describe("buildTree", () => {
       ].map((r) => rowToAgent(r)),
     );
     const byId = new Map(cyc.map((a) => [a.id, a]));
-    assert.deepEqual([...familyOf(byId, "a")].sort(), ["a", "b"]);
+    assert.deepEqual(byId.get("a")?.childIds, ["b"]);
+    assert.deepEqual(byId.get("b")?.childIds, ["a"]);
+    assert.ok(byId.get("a")?.liveActivityAt, "la actividad de la familia viva también termina");
   });
 });
 

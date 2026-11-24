@@ -6,7 +6,7 @@
  * stuckMs) en public/app.js; si cambian aquí, cambiarlas allí.
  */
 import { maskSecrets } from "./mask.ts";
-import { classifyWait, DEFAULT_ESCALATE_MIN, LIVE_STATUSES, oneLine, shortToolName } from "./model.ts";
+import { classifyWait, DEFAULT_ESCALATE_MIN, LIVE_STATUSES, oneLine, shortToolName, WAITING_LABEL } from "./model.ts";
 import type { Agent, AgentMetrics, LoopSignal, T3Status, Today, TodayEvent, TokenTotals } from "./types.ts";
 
 // ---------- tokens ----------
@@ -253,17 +253,6 @@ export interface TodayInput {
   missing: string[];
 }
 
-const WAIT_KIND_LABEL: Record<string, string> = {
-  user_input: "pregunta",
-  user_input_request: "pregunta",
-  approval: "aprobación",
-  approval_request: "aprobación",
-  command: "aprobación de comando",
-  file_change: "aprobación de cambio",
-  secret_request: "secreto",
-  link_request: "enlace",
-};
-
 /** Estado de una petición o tarjeta de espera de T3 → cómo acabó (para «Hoy»). */
 export function waitState(status: string | null | undefined): NonNullable<TodayEvent["waitState"]> {
   const s = (status ?? "").toLowerCase();
@@ -318,7 +307,7 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
       at: w.created_at,
       kind: "wait",
       threadId: w.thread_id,
-      detail: WAIT_KIND_LABEL[w.kind] ?? oneLine(maskSecrets(w.kind), 40),
+      detail: WAITING_LABEL[w.kind] ?? oneLine(maskSecrets(w.kind), 40),
       waitFor: audience,
       waitState: state,
       resolvedAt: resolved,

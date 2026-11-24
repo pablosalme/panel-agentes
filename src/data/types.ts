@@ -30,8 +30,6 @@ export interface ThreadRow {
   model: string | null;
   parent_thread_id: string | null;
   relationship: string | null;
-  root_thread_id: string | null;
-  side_chat: number | null;
   creation_source: string | null;
   created_by: string | null;
   pinned_at: string | null;
@@ -57,7 +55,6 @@ export interface ThreadRow {
   waiting_card_id: string | null;
   bg_subagents: number;
   bg_tools: number;
-  bg_commands: number;
   provider_bg_tasks_json: string | null;
   item_count: number | null;
   last_item_type: string | null;
@@ -184,7 +181,6 @@ export interface Agent {
   liveActivityAt: string;
   now: { icon: string; text: string; status: string | null } | null;
   parentId: string | null;
-  rootId: string | null;
   /** Todos sus hijos, también los archivados (que el navegador solo tiene si los pide). */
   childIds: string[];
   activeChildren: number;

@@ -54,6 +54,7 @@ const untouched = [
   "tar -pxzf copia.tgz",
   "edita .claude/settings.local.json y .env.local",
   "docker run -u 1000:1000 imagen",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: es el texto literal que se quiere probar.
   "PASSWORD=${DB_PASSWORD}",
   "api_key: process.env.API_KEY",
   "token=true",

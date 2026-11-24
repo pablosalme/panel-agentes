@@ -8,7 +8,7 @@
  * La consulta de threads se arma según el esquema real (schema.ts): si falta una tabla o columna
  * opcional, esa parte sale como NULL y el resto sigue funcionando.
  */
-import { fullSchemaInfo, type SchemaView, T, viewOf } from "./schema.ts";
+import { type SchemaView, T } from "./schema.ts";
 
 const ACTIVE_RUN = "('preparing','starting','running','waiting')";
 const LIVE_RUN = "('preparing','starting','running')";
@@ -64,8 +64,6 @@ export function threadsSql(s: SchemaView, scope: ThreadScope = "all"): string {
     "json_extract(t.payload_json, '$.modelSelection.model') AS model",
     "json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id",
     "json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship",
-    "json_extract(t.payload_json, '$.lineage.rootThreadId') AS root_thread_id",
-    "json_extract(t.payload_json, '$.lineage.sideChat') AS side_chat",
     "json_extract(t.payload_json, '$.creationSource') AS creation_source",
     "json_extract(t.payload_json, '$.createdBy') AS created_by",
     "json_extract(t.payload_json, '$.pinnedAt') AS pinned_at",
@@ -158,14 +156,9 @@ export function threadsSql(s: SchemaView, scope: ThreadScope = "all"): string {
       AND bg.status IN ('pending','running','waiting')
       AND COALESCE(json_extract(bg.payload_json, '$.input.persistent'), 0) IS NOT 1
   ) AS bg_tools`,
-      `(
-    SELECT COUNT(*) FROM ${T.items} bg
-    WHERE bg.thread_id = t.thread_id AND bg.type = 'command_execution'
-      AND bg.status IN ('pending','running','waiting')
-  ) AS bg_commands`,
     );
   } else {
-    cols.push("NULL AS waiting_card_type", "NULL AS waiting_card_at", "NULL AS waiting_card_id", "0 AS bg_subagents", "0 AS bg_tools", "0 AS bg_commands");
+    cols.push("NULL AS waiting_card_type", "NULL AS waiting_card_at", "NULL AS waiting_card_id", "0 AS bg_subagents", "0 AS bg_tools");
   }
   if (s.has("segundoPlano")) {
     const activeFilter = s.hasColumn(T.threads, "active_provider_thread_id")
@@ -336,8 +329,6 @@ FROM ${T.environments}
 ORDER BY label
 `;
 
-/** Consulta de threads con el esquema completo esperado (referencia y tests). */
-export const THREADS_SQL = threadsSql(viewOf(fullSchemaInfo()));
 
 // ---------- métricas ----------
 

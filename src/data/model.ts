@@ -268,7 +268,8 @@ export function timelineItem(row: RawTimelineRow): TimelineItem {
   };
 }
 
-const WAITING_LABEL: Record<string, string> = {
+/** Tipo de petición legible (en el kanban, el detalle y «Hoy»). */
+export const WAITING_LABEL: Record<string, string> = {
   user_input: "pregunta",
   user_input_request: "pregunta",
   approval: "aprobación",
@@ -459,7 +460,6 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     liveActivityAt: lastActivityAt,
     now,
     parentId: row.parent_thread_id,
-    rootId: row.root_thread_id,
     childIds: [],
     activeChildren: 0,
     archivedKids: 0,
@@ -595,24 +595,4 @@ export function visibleIds(agents: Agent[]): Set<string> {
 /** Copia de un agente en caché para un recálculo (buildTree y las métricas lo modifican). */
 export function cloneAgent(a: Agent): Agent {
   return { ...a, childIds: [], metrics: { ...a.metrics }, waitingOnUser: a.waitingOnUser ? { ...a.waitingOnUser } : null };
-}
-
-/** Ids de la familia de un agente: ancestros, él mismo y todos sus descendientes. */
-export function familyOf(agents: Map<string, Pick<Agent, "id" | "parentId" | "childIds">>, id: string): Set<string> {
-  const out = new Set<string>();
-  let cursor = agents.get(id);
-  const guard = new Set<string>();
-  while (cursor && !guard.has(cursor.id)) {
-    guard.add(cursor.id);
-    out.add(cursor.id);
-    cursor = cursor.parentId ? agents.get(cursor.parentId) : undefined;
-  }
-  const stack = [id];
-  while (stack.length) {
-    const current = agents.get(stack.pop() as string);
-    if (!current) continue;
-    out.add(current.id);
-    for (const child of current.childIds) if (!out.has(child)) stack.push(child);
-  }
-  return out;
 }

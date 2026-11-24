@@ -21,7 +21,7 @@ function parsePort(): number {
   return port;
 }
 
-/** Fecha y hora local para el log (launchd lo guarda en ~/Library/Logs/panel-agentes). */
+/** Fecha y hora en UTC (ISO 8601, con Z) para el log; launchd lo guarda en ~/Library/Logs/panel-agentes. */
 const log: LogFn = (level, message) => {
   const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
   if (level === "info") console.log(line);
