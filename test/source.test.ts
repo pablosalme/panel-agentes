@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -201,11 +202,17 @@ describe("T3Source (BD inventada en WAL)", () => {
 
   it("es de solo lectura: no puede escribir", () => {
     const source = new T3Source(dir);
+    source.withDb((db) => {
+      assert.throws(() => db.exec("INSERT INTO projection_projects VALUES ('x', 'x', 'x')"), /readonly|read-only|query_only|attempt to write/i);
+    });
+    assert.equal(source.isOpen, false, "la conexión se cierra al terminar");
+  });
+
+  it("no deja la conexión abierta entre recálculos", () => {
+    const source = new T3Source(dir);
     source.snapshot();
-    // Acceso interno solo para el test: intentar una escritura con la conexión del lector.
-    const db = (source as unknown as { db: DatabaseSync }).db;
-    assert.throws(() => db.exec("INSERT INTO projection_projects VALUES ('x', 'x', 'x')"), /readonly|read-only|query_only|attempt to write/i);
-    source.close();
+    assert.equal(source.isOpen, false);
+    assert.equal(source.opens, 1);
   });
 
   it("detecta cambios de otro proceso con la huella", () => {
@@ -240,5 +247,78 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.deepEqual(source.timeline("hijo-1", 1, 10).map((i) => i.type), ["subagent"]);
     assert.deepEqual(source.timeline("hijo-1", 0, 10), []);
     source.close();
+  });
+});
+
+describe("T3Source: huella en la carpeta de T3", () => {
+  let tdir = "";
+  let db = "";
+  const deadPid = () => spawnSync("/usr/bin/true").pid as number;
+  const runtime = (pid: number) => writeFileSync(join(tdir, "server-runtime.json"), JSON.stringify({ pid, serverVersion: "0.1.11" }));
+  const files = () => readdirSync(tdir).sort();
+
+  before(() => {
+    tdir = mkdtempSync(join(tmpdir(), "panel-agentes-huella-"));
+    db = join(tdir, "statev2.sqlite");
+    const w = new DatabaseSync(db);
+    w.exec("PRAGMA journal_mode = WAL;");
+    seed(w);
+    w.close(); // T3 cerrado: al cerrar la última conexión desaparecen -wal y -shm
+    process.env.T3_DB = db;
+  });
+
+  after(() => {
+    delete process.env.T3_DB;
+    rmSync(tdir, { recursive: true, force: true });
+  });
+
+  it("con T3 cerrado no crea -wal ni -shm y no reabre la BD si no cambia", () => {
+    runtime(deadPid());
+    assert.deepEqual(files(), ["server-runtime.json", "statev2.sqlite"]);
+    const source = new T3Source(tdir, join(tdir, "agentes"));
+    const first = source.snapshot();
+    assert.equal(first.source.ok, true);
+    assert.equal(first.source.t3Running, false);
+    assert.ok(first.agents.some((a) => a.id === "orq"));
+    assert.deepEqual(files(), ["server-runtime.json", "statev2.sqlite"], "immutable: sin ficheros nuevos");
+    assert.equal(source.opens, 1);
+    const fp = source.fingerprint();
+    const second = source.snapshot();
+    assert.equal(source.opens, 1, "T3 cerrado y la BD igual: no se abre");
+    assert.equal(second.agents.length, first.agents.length);
+    assert.equal(source.fingerprint(), fp);
+    assert.equal(source.isOpen, false);
+  });
+
+  it("cuando T3 vuelve, vuelve a leer", () => {
+    const source = new T3Source(tdir, join(tdir, "agentes"));
+    runtime(deadPid());
+    source.snapshot();
+    source.snapshot();
+    assert.equal(source.opens, 1);
+    const before = source.fingerprint();
+    runtime(process.pid); // «T3» arrancado: un pid vivo
+    assert.notEqual(source.fingerprint(), before, "la huella cambia con el estado de T3");
+    const snap = source.snapshot();
+    assert.equal(snap.source.t3Running, true);
+    assert.equal(source.opens, 2);
+    source.snapshot();
+    assert.equal(source.opens, 3, "con T3 abierto se lee en cada recálculo");
+  });
+
+  it("si se sustituye el fichero de la BD (otro inodo), lo detecta y lee el nuevo", () => {
+    runtime(deadPid());
+    const source = new T3Source(tdir, join(tdir, "agentes"));
+    assert.ok(!source.snapshot().agents.some((a) => a.id === "nuevo"));
+    const before = source.fingerprint();
+    const tmp = join(tdir, "nueva.sqlite");
+    const w = new DatabaseSync(tmp);
+    w.exec("PRAGMA journal_mode = WAL;");
+    seed(w);
+    w.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('nuevo', 'p1', 'Thread nuevo', 'claudeAgent', 'full-access', 'default', NULL, ?, ?, NULL, NULL, ?, 'claudeAgent')").run(T0, T0, JSON.stringify({ lineage: {} }));
+    w.close();
+    renameSync(tmp, db);
+    assert.notEqual(source.fingerprint(), before);
+    assert.ok(source.snapshot().agents.some((a) => a.id === "nuevo"), "lee la BD nueva aunque T3 siga cerrado");
   });
 });

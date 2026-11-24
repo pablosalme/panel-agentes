@@ -1,7 +1,8 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, type Stats, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import {
   applyFamilyTokens,
   buildToday,
@@ -14,7 +15,7 @@ import {
   type ToolCallRow,
   tokensFromRow,
 } from "./metrics.ts";
-import { buildTree, classifyWaits, escalateMinFromEnv, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
+import { buildTree, classifyWaits, deriveStatus, escalateMinFromEnv, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
 import { type EnvironmentRow, linkedEnvironment } from "./environments.ts";
 import {
@@ -31,7 +32,7 @@ import {
   todayRequestsSql,
   todayRunsSql,
 } from "./queries.ts";
-import { checkSchema, readMigration, readSchemaInfo, type SchemaView, viewOf } from "./schema.ts";
+import { checkSchema, readMigration, readSchemaInfo, viewOf } from "./schema.ts";
 import type { Agent, MapRead, OrgRole, ScheduledTask, SchemaReport, Snapshot, SourceState, ThreadRow, TimelineItem, Today } from "./types.ts";
 
 /** Estados en los que se buscan bucles (el agente trabaja él mismo). */
@@ -40,36 +41,85 @@ const LOOP_STATUSES = new Set(["preparing", "starting", "running"]);
 /** Cada cuánto se vuelve a comprobar el esquema aunque no haya cambiado nada (ms). */
 const SCHEMA_RECHECK_MS = 60_000;
 
-/** El esquema de T3 no permite leer threads; no hace falta cerrar la conexión. */
+/** El esquema de T3 no permite leer threads. */
 class SchemaError extends Error {}
 
 export const DEFAULT_USERDATA = join(homedir(), ".t3", "userdata");
 /** Carpeta de reglas y estado de los agentes. Configurable con PANEL_AGENTES_DIR. */
 export const DEFAULT_AGENTES_DIR = join(homedir(), ".agentes");
 
+/** SQL preparado según el esquema real (se reutiliza entre conexiones; se prepara en cada una). */
+interface Queries {
+  threads: string | null;
+  timeline: string | null;
+  runMetrics: string | null;
+  tokens: string | null;
+  loop: string | null;
+  scheduled: string | null;
+  environments: string | null;
+  todayStarts: string;
+  todayRuns: string | null;
+  todayRequests: string | null;
+  todayCards: string | null;
+  todayTokens: string | null;
+}
+
+/** Lo leído de la BD en un recálculo; con T3 cerrado y la BD sin cambios se reutiliza sin abrirla. */
+interface RawData {
+  rows: ThreadRow[];
+  runs: Map<string, RunMetricsRow>;
+  tokens: Map<string, TokenRow>;
+  loops: Map<string, ToolCallRow[]>;
+  scheduled: ScheduledTask[];
+  environments: EnvironmentRow[];
+}
+
+/** Lo que se sabe de server-runtime.json (se relee solo si cambia el fichero). */
+interface RuntimeInfo {
+  key: string;
+  pid: number | null;
+  version: string | null;
+}
+
+const statKey = (st: Stats | null) => (st ? `${st.ino}:${st.size}:${st.mtimeMs}` : "-");
+
+function statOrNull(path: string): Stats | null {
+  try {
+    return statSync(path);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Lector de la base de datos de T3 Code en SOLO LECTURA.
+ * Lector de la base de datos de T3 Code en SOLO LECTURA y con la menor huella posible en ~/.t3.
  *
  * - Abre con SQLITE_OPEN_READONLY y `PRAGMA query_only`: no puede escribir ni migrar.
- * - No usa `immutable` (la BD está en modo WAL y cambia).
- * - Cada consulta es una transacción corta en autocommit: no retiene lecturas que bloqueen
- *   los checkpoints del WAL de T3.
+ * - La conexión solo está abierta mientras dura un recálculo o una petición (unos ms) y se cierra
+ *   enseguida: no retiene lecturas ni impide el checkpoint final de T3 al cerrarse.
+ * - Si no existe `statev2.sqlite-wal`, nadie tiene la BD abierta (en modo WAL ese fichero vive
+ *   mientras haya una conexión): se abre con `immutable=1`, que no crea `-wal` ni `-shm`.
+ * - Los cambios se detectan con `stat` de la BD y del WAL (tamaño, fecha e inodo), sin abrirla.
+ * - Con T3 cerrado (pid de server-runtime.json muerto) y la BD sin cambios, no se abre: se
+ *   reutiliza lo último leído.
  */
 export class T3Source {
   readonly dbPath: string;
+  readonly walPath: string;
   readonly runtimePath: string;
   readonly environmentPath: string;
-  private db: DatabaseSync | null = null;
-  private threadsStmt: StatementSync | null = null;
-  private timelineStmt: StatementSync | null = null;
-  private versionStmt: StatementSync | null = null;
-  private schemaVersionStmt: StatementSync | null = null;
-  private stmts: Partial<Record<"environments" | "runMetrics" | "tokens" | "loop" | "todayStarts" | "todayRuns" | "todayRequests" | "todayCards" | "todayTokens", StatementSync>> = {};
+  private queries: Queries | null = null;
   private lastError: string | null = null;
   private schemaReport: SchemaReport | null = null;
-  private schemaView: SchemaView | null = null;
   private schemaKey = "";
   private schemaCheckedAt = 0;
+  private raw: RawData | null = null;
+  /** Huella de la BD y del WAL cuando se leyó `raw`. */
+  private rawKey = "";
+  private runtime: RuntimeInfo = { key: "", pid: null, version: null };
+  /** Conexiones abiertas en total y si hay una abierta ahora (para los tests y la salud). */
+  opens = 0;
+  private openNow = false;
   readonly agentesDir: string;
   readonly mapPath: string;
   /** Minutos que una pregunta de un hijo puede esperar a su orquestador antes de pasar a Pablo. */
@@ -78,10 +128,15 @@ export class T3Source {
 
   constructor(userdataDir = process.env.T3_USERDATA ?? DEFAULT_USERDATA, agentesDir = process.env.PANEL_AGENTES_DIR ?? DEFAULT_AGENTES_DIR) {
     this.dbPath = process.env.T3_DB ?? join(userdataDir, "statev2.sqlite");
+    this.walPath = `${this.dbPath}-wal`;
     this.runtimePath = join(userdataDir, "server-runtime.json");
     this.environmentPath = join(userdataDir, "environment-id");
     this.agentesDir = agentesDir;
     this.mapPath = join(agentesDir, "orquestadores", "general.md");
+  }
+
+  get isOpen(): boolean {
+    return this.openNow;
   }
 
   /** Mapa de orquestadores de general.md, en solo lectura y releído solo si cambia el fichero. */
@@ -133,141 +188,75 @@ export class T3Source {
     return null;
   }
 
-  /** Tareas programadas; si la tabla no existe (otra versión de T3), lista vacía. */
-  private scheduled(db: DatabaseSync): ScheduledTask[] {
-    if (!this.schemaView?.has("tareas")) return [];
+  // ---------- conexión ----------
+
+  /**
+   * Abre la BD en solo lectura, ejecuta `fn` y la cierra. Sin `-wal` (nadie la tiene abierta) usa
+   * `immutable=1`: no crea `-wal` ni `-shm` ni toma bloqueos. Lanza ENOENT si no existe.
+   */
+  withDb<T>(fn: (db: DatabaseSync) => T): T {
+    statSync(this.dbPath); // lanza ENOENT con un mensaje claro si no existe
+    let db: DatabaseSync;
+    if (existsSync(this.walPath)) {
+      db = new DatabaseSync(this.dbPath, { readOnly: true, timeout: 1500 });
+    } else {
+      const url = pathToFileURL(this.dbPath);
+      url.searchParams.set("mode", "ro");
+      url.searchParams.set("immutable", "1");
+      db = new DatabaseSync(url, { readOnly: true, timeout: 1500 });
+    }
+    this.opens += 1;
+    this.openNow = true;
     try {
-      return (db.prepare(SCHEDULED_SQL).all() as unknown as ScheduledRow[]).map(scheduledTask);
-    } catch {
-      return [];
+      db.exec("PRAGMA query_only = ON;");
+      return fn(db);
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // ya cerrada
+      }
+      this.openNow = false;
     }
   }
 
-  private open(): DatabaseSync {
-    if (this.db) return this.db;
-    statSync(this.dbPath); // lanza ENOENT con un mensaje claro si no existe
-    const db = new DatabaseSync(this.dbPath, { readOnly: true, timeout: 1500 });
-    db.exec("PRAGMA query_only = ON;");
-    this.db = db;
-    this.versionStmt = db.prepare("PRAGMA data_version");
-    this.schemaVersionStmt = db.prepare("PRAGMA schema_version");
-    this.schemaKey = "";
-    this.ensureSchema();
-    return db;
+  /** server-runtime.json, releído solo cuando cambia (tamaño, fecha o inodo). */
+  private runtimeInfo(): RuntimeInfo {
+    const st = statOrNull(this.runtimePath);
+    const key = statKey(st);
+    if (key === this.runtime.key) return this.runtime;
+    let pid: number | null = null;
+    let version: string | null = null;
+    if (st) {
+      try {
+        const json = JSON.parse(readFileSync(this.runtimePath, "utf8")) as { pid?: unknown; serverVersion?: unknown };
+        pid = typeof json.pid === "number" && Number.isInteger(json.pid) && json.pid > 0 ? json.pid : null;
+        version = cleanVersion(json.serverVersion);
+      } catch {
+        // fichero a medio escribir o no JSON: sin pid ni versión
+      }
+    }
+    if (!version) {
+      try {
+        version = cleanVersion(readFileSync(join(this.runtimePath, "..", "desktop-last-started-version"), "utf8"));
+      } catch {
+        version = null;
+      }
+    }
+    this.runtime = { key, pid, version };
+    return this.runtime;
   }
 
   /** Versión del servidor de T3: `serverVersion` de server-runtime.json o la última que arrancó. */
   t3Version(): string | null {
-    const clean = (v: unknown) => (typeof v === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(v.trim()) ? v.trim() : null);
-    try {
-      const v = clean((JSON.parse(readFileSync(this.runtimePath, "utf8")) as { serverVersion?: unknown }).serverVersion);
-      if (v) return v;
-    } catch {
-      // sin runtime: se prueba el otro fichero
-    }
-    try {
-      return clean(readFileSync(join(this.runtimePath, "..", "desktop-last-started-version"), "utf8"));
-    } catch {
-      return null;
-    }
+    return this.runtimeInfo().version;
   }
 
-  /**
-   * Comprueba el esquema al abrir, cuando cambia (`PRAGMA schema_version` o la versión de T3) y,
-   * en cualquier caso, cada minuto. Si el resultado cambia, rehace las consultas preparadas.
-   */
-  private ensureSchema(): void {
-    const db = this.db;
-    if (!db) return;
-    const sv = (this.schemaVersionStmt?.get() as { schema_version: number } | undefined)?.schema_version ?? 0;
-    const t3 = this.t3Version();
-    const key = `${sv}|${t3}`;
-    if (key === this.schemaKey && Date.now() - this.schemaCheckedAt < SCHEMA_RECHECK_MS) return;
-    this.schemaCheckedAt = Date.now();
-    const info = readSchemaInfo(db);
-    const report = checkSchema(info, readMigration(db), t3);
-    const changed = key !== this.schemaKey || JSON.stringify(report.missing) !== JSON.stringify(this.schemaReport?.missing) || report.summary !== this.schemaReport?.summary;
-    this.schemaKey = key;
-    this.schemaReport = report;
-    if (!changed && (this.threadsStmt || !report.compatible)) return;
-    this.schemaView = viewOf(info);
-    const view = this.schemaView;
-    this.threadsStmt = report.compatible ? db.prepare(threadsSql(view)) : null;
-    this.timelineStmt = view.has("actividad") ? db.prepare(TIMELINE_SQL) : null;
-    this.stmts = {};
-    if (!report.compatible) return;
-    if (view.has("estado")) {
-      this.stmts.runMetrics = db.prepare(RUN_METRICS_SQL);
-      this.stmts.todayRuns = db.prepare(todayRunsSql(view));
-    }
-    if (view.has("tokens")) {
-      this.stmts.tokens = db.prepare(TOKENS_SQL);
-      this.stmts.todayTokens = db.prepare(TODAY_TOKENS_SQL);
-    }
-    if (view.has("actividad")) {
-      this.stmts.loop = db.prepare(LOOP_SQL);
-      this.stmts.todayCards = db.prepare(todayCardsSql(view));
-    }
-    if (view.has("esperas")) this.stmts.todayRequests = db.prepare(todayRequestsSql(view));
-    if (view.has("entornos")) this.stmts.environments = db.prepare(ENVIRONMENTS_SQL);
-    this.stmts.todayStarts = db.prepare(TODAY_STARTS_SQL);
-  }
-
-  /** Último informe del esquema (null si la BD no se ha podido abrir). */
-  schema(): SchemaReport | null {
-    return this.schemaReport;
-  }
-
-  close(): void {
-    try {
-      this.db?.close();
-    } catch {
-      // ya cerrada
-    }
-    this.db = null;
-    this.threadsStmt = null;
-    this.timelineStmt = null;
-    this.versionStmt = null;
-    this.schemaVersionStmt = null;
-    this.stmts = {};
-  }
-
-  private fail(error: unknown): never {
-    this.lastError = error instanceof Error ? error.message : String(error);
-    this.close();
-    throw error;
-  }
-
-  /** Huella barata para saber si algo cambió: data_version + tamaño/fecha del WAL. */
-  fingerprint(): string {
-    try {
-      this.open();
-      const version = (this.versionStmt?.get() as { data_version: number } | undefined)?.data_version ?? 0;
-      let wal = "";
-      try {
-        const st = statSync(`${this.dbPath}-wal`);
-        wal = `${st.size}:${st.mtimeMs}`;
-      } catch {
-        wal = "-";
-      }
-      let map = "-";
-      try {
-        const st = statSync(this.mapPath);
-        map = `${st.size}:${st.mtimeMs}`;
-      } catch {
-        // sin mapa: se detecta por título
-      }
-      return `${version}|${wal}|${map}`;
-    } catch (error) {
-      return this.fail(error);
-    }
-  }
-
-  /** ¿Está vivo el proceso del servidor de T3? Solo lee el pid. */
+  /** ¿Está vivo el proceso del servidor de T3? Solo mira el pid. null = no se sabe. */
   t3Running(): boolean | null {
+    const pid = this.runtimeInfo().pid;
+    if (pid === null) return null;
     try {
-      const pid = (JSON.parse(readFileSync(this.runtimePath, "utf8")) as { pid?: unknown }).pid;
-      if (typeof pid !== "number") return null;
       process.kill(pid, 0);
       return true;
     } catch (error) {
@@ -276,6 +265,66 @@ export class T3Source {
       if (code === "EPERM") return true;
       return null;
     }
+  }
+
+  /** Huella de la BD y del WAL: inodo (por si se sustituye el fichero), tamaño y fecha. */
+  private filesKey(): string {
+    return `${statKey(statSync(this.dbPath))}|${statKey(statOrNull(this.walPath))}`;
+  }
+
+  /**
+   * Comprueba el esquema al abrir si cambió (`PRAGMA schema_version` o la versión de T3) y, en
+   * cualquier caso, cada minuto. Si el resultado cambia, rehace el SQL.
+   */
+  private ensureSchema(db: DatabaseSync): Queries | null {
+    const sv = (db.prepare("PRAGMA schema_version").get() as { schema_version: number } | undefined)?.schema_version ?? 0;
+    const t3 = this.t3Version();
+    const key = `${sv}|${t3}`;
+    if (key === this.schemaKey && this.queries && Date.now() - this.schemaCheckedAt < SCHEMA_RECHECK_MS) return this.queries;
+    this.schemaCheckedAt = Date.now();
+    const info = readSchemaInfo(db);
+    const report = checkSchema(info, readMigration(db), t3);
+    const changed = key !== this.schemaKey || JSON.stringify(report.missing) !== JSON.stringify(this.schemaReport?.missing) || report.summary !== this.schemaReport?.summary;
+    this.schemaKey = key;
+    this.schemaReport = report;
+    if (!changed && this.queries) return this.queries;
+    const view = viewOf(info);
+    const ok = report.compatible;
+    this.queries = {
+      threads: ok ? threadsSql(view) : null,
+      timeline: view.has("actividad") ? TIMELINE_SQL : null,
+      runMetrics: ok && view.has("estado") ? RUN_METRICS_SQL : null,
+      tokens: ok && view.has("tokens") ? TOKENS_SQL : null,
+      loop: ok && view.has("actividad") ? LOOP_SQL : null,
+      scheduled: ok && view.has("tareas") ? SCHEDULED_SQL : null,
+      environments: ok && view.has("entornos") ? ENVIRONMENTS_SQL : null,
+      todayStarts: TODAY_STARTS_SQL,
+      todayRuns: ok && view.has("estado") ? todayRunsSql(view) : null,
+      todayRequests: ok && view.has("esperas") ? todayRequestsSql(view) : null,
+      todayCards: ok && view.has("actividad") ? todayCardsSql(view) : null,
+      todayTokens: ok && view.has("tokens") ? TODAY_TOKENS_SQL : null,
+    };
+    return this.queries;
+  }
+
+  /** Último informe del esquema (null si la BD no se ha podido abrir). */
+  schema(): SchemaReport | null {
+    return this.schemaReport;
+  }
+
+  /** Olvida lo leído (la conexión ya se cierra tras cada uso). */
+  close(): void {
+    this.raw = null;
+    this.rawKey = "";
+  }
+
+  /**
+   * Huella barata para saber si algo cambió, sin abrir la BD: `stat` de la BD y del WAL, del mapa
+   * de orquestadores y de server-runtime.json, y si el proceso de T3 sigue vivo.
+   */
+  fingerprint(): string {
+    const map = statKey(statOrNull(this.mapPath));
+    return `${this.filesKey()}|${map}|${this.runtimeInfo().key}|${this.t3Running()}`;
   }
 
   environmentId(): string | null {
@@ -299,25 +348,54 @@ export class T3Source {
     };
   }
 
+  // ---------- lectura ----------
+
+  /** Lee de la BD todo lo que necesita un recálculo (una conexión corta). */
+  private readRaw(): RawData {
+    return this.withDb((db) => {
+      const q = this.ensureSchema(db);
+      if (!q?.threads) throw new SchemaError(this.schemaReport?.summary ?? "Esquema de T3 no disponible");
+      const rows = db.prepare(q.threads).all() as unknown as ThreadRow[];
+      const all = <T>(sql: string | null): T[] => (sql ? (db.prepare(sql).all() as unknown as T[]) : []);
+      const loops = new Map<string, ToolCallRow[]>();
+      if (q.loop) {
+        const loopStmt: StatementSync = db.prepare(q.loop);
+        for (const row of rows) if (LOOP_STATUSES.has(deriveStatus(row))) loops.set(row.thread_id, loopStmt.all(row.thread_id) as unknown as ToolCallRow[]);
+      }
+      let scheduled: ScheduledTask[] = [];
+      try {
+        scheduled = all<ScheduledRow>(q.scheduled).map(scheduledTask);
+      } catch {
+        scheduled = [];
+      }
+      return {
+        rows,
+        runs: new Map(all<RunMetricsRow>(q.runMetrics).map((r) => [r.thread_id, r])),
+        tokens: new Map(all<TokenRow>(q.tokens).map((r) => [r.thread_id, r])),
+        loops,
+        scheduled,
+        environments: all<EnvironmentRow>(q.environments),
+      };
+    });
+  }
+
+  /**
+   * Estado actual. Con T3 cerrado y la BD igual que en la última lectura no abre la BD: recalcula
+   * con lo ya leído (el mapa, la hora y el estado de T3 sí se actualizan).
+   */
   snapshot(): Snapshot {
     try {
-      this.open();
-      this.ensureSchema();
-      if (!this.threadsStmt) throw new SchemaError(this.schemaReport?.summary ?? "Esquema de T3 no disponible");
-      const rows = this.threadsStmt.all() as unknown as ThreadRow[];
-      const nowMs = Date.now();
-      const agents = buildTree(rows.map((row) => rowToAgent(row, nowMs)));
-      const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
-      org.environments = ((this.stmts.environments?.all() ?? []) as unknown as EnvironmentRow[]).map((row) => linkedEnvironment(row, nowMs));
-      const orchestratorIds = new Set(org.nodes.map((n) => n.threadId));
-      classifyWaits(agents, orchestratorIds, { nowMs, escalateMin: this.escalateMin });
-      this.addMetrics(agents);
-      applyFamilyTokens(agents, orchestratorIds);
+      const files = this.filesKey();
+      if (!(this.raw && files === this.rawKey && this.t3Running() === false)) {
+        this.raw = this.readRaw();
+        this.rawKey = files;
+      }
+      const snap = this.build(this.raw, Date.now());
       this.lastError = null;
-      return { generatedAt: new Date().toISOString(), source: this.state(true), agents, org };
+      return snap;
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
-      if (!(error instanceof SchemaError)) this.close();
+      this.raw = null;
       return {
         generatedAt: new Date().toISOString(),
         source: this.state(false),
@@ -327,52 +405,50 @@ export class T3Source {
     }
   }
 
-  /** Duración, tokens y posibles bucles de cada agente (lo que el esquema permita). */
-  private addMetrics(agents: Agent[]): void {
-    const runs = new Map(((this.stmts.runMetrics?.all() ?? []) as unknown as RunMetricsRow[]).map((r) => [r.thread_id, r]));
-    const tokens = new Map(((this.stmts.tokens?.all() ?? []) as unknown as TokenRow[]).map((r) => [r.thread_id, r]));
+  /** Agentes, organización y métricas a partir de lo leído (sin E/S salvo el mapa y los stat). */
+  private build(raw: RawData, nowMs: number): Snapshot {
+    const agents = buildTree(raw.rows.map((row) => rowToAgent(row, nowMs)));
+    const org = analyzeOrg(agents, this.readMap(), raw.scheduled, (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
+    org.environments = raw.environments.map((row) => linkedEnvironment(row, nowMs));
+    const orchestratorIds = new Set(org.nodes.map((n) => n.threadId));
+    classifyWaits(agents, orchestratorIds, { nowMs, escalateMin: this.escalateMin });
     for (const a of agents) {
-      const r = runs.get(a.id);
+      const r = raw.runs.get(a.id);
       if (r) {
         a.metrics.runs = r.runs;
         a.metrics.firstStartedAt = r.first_started_at;
         a.metrics.lastCompletedAt = r.last_completed_at;
         a.metrics.busyDoneMs = Math.round(r.busy_done_ms ?? 0);
       }
-      const t = tokens.get(a.id);
+      const t = raw.tokens.get(a.id);
       if (t) a.metrics.tokens = tokensFromRow(t);
-      if (this.stmts.loop && LOOP_STATUSES.has(a.status)) {
-        a.metrics.loop = detectLoop(this.stmts.loop.all(a.id) as unknown as ToolCallRow[]);
-      }
+      const calls = raw.loops.get(a.id);
+      if (calls && LOOP_STATUSES.has(a.status)) a.metrics.loop = detectLoop(calls);
     }
+    applyFamilyTokens(agents, orchestratorIds);
+    return { generatedAt: new Date(nowMs).toISOString(), source: this.state(true), agents, org };
   }
 
-  /** Cronología de hoy. `agents` y `orchestratorIds` son los del último snapshot (para clasificar esperas). */
+  /**
+   * Cronología de hoy. `agents` y `orchestratorIds` son los del último snapshot (para clasificar
+   * esperas). Un error aquí es de la petición: lo recibe quien llama y no toca el estado de la fuente.
+   */
   today(agents: Map<string, Agent>, orchestratorIds: Set<string>, now = new Date()): Today {
-    try {
-      this.open();
-      this.ensureSchema();
-    } catch (error) {
-      return this.fail(error);
-    }
     const since = startOfToday(now);
-    const s = this.stmts;
-    const missing: string[] = [];
-    if (!s.todayRuns) missing.push("qué terminó y qué falló");
-    if (!s.todayRequests && !s.todayCards) missing.push("qué esperó");
-    if (!s.todayTokens) missing.push("tokens");
-    try {
-      const waits = [
-        ...((s.todayRequests?.all(since) ?? []) as unknown as TodayWaitRow[]),
-        ...((s.todayCards?.all(since) ?? []) as unknown as TodayWaitRow[]),
-      ];
-      const tokenRow = s.todayTokens?.get(since) as unknown as Omit<TokenRow, "thread_id"> | undefined;
+    return this.withDb((db) => {
+      const q = this.ensureSchema(db);
+      const missing: string[] = [];
+      if (!q?.todayRuns) missing.push("qué terminó y qué falló");
+      if (!q?.todayRequests && !q?.todayCards) missing.push("qué esperó");
+      if (!q?.todayTokens) missing.push("tokens");
+      const all = <T>(sql: string | null | undefined): T[] => (sql ? (db.prepare(sql).all(since) as unknown as T[]) : []);
+      const tokenRow = q?.todayTokens ? (db.prepare(q.todayTokens).get(since) as unknown as Omit<TokenRow, "thread_id"> | undefined) : undefined;
       return buildToday(
         {
           since,
-          starts: (s.todayStarts?.all(since) ?? []) as unknown as { thread_id: string; created_at: string }[],
-          runs: (s.todayRuns?.all(since) ?? []) as unknown as TodayRunRow[],
-          waits,
+          starts: all<{ thread_id: string; created_at: string }>(q?.todayStarts),
+          runs: all<TodayRunRow>(q?.todayRuns),
+          waits: [...all<TodayWaitRow>(q?.todayRequests), ...all<TodayWaitRow>(q?.todayCards)],
           tokens: tokenRow?.turns ? tokensFromRow(tokenRow) : null,
           missing,
         },
@@ -381,27 +457,24 @@ export class T3Source {
         now,
         this.escalateMin,
       );
-    } catch (error) {
-      return this.fail(error);
-    }
+    });
   }
 
+  /** Ítems de un thread por páginas. Un error aquí es de la petición: no toca el estado de la fuente. */
   timeline(threadId: string, beforeOrdinal: number, limit: number): TimelineItem[] {
-    try {
-      this.open();
-    } catch (error) {
-      return this.fail(error);
-    }
-    if (!this.timelineStmt) {
-      const missing = this.schemaReport?.missing.filter((m) => m.features.includes("Actividad y cronología")) ?? [];
-      const what = missing.map((m) => (m.column ? `${m.table}.${m.column}` : `la tabla ${m.table}`)).join(", ");
-      throw new Error(`Cronología no disponible: el esquema de T3 cambió${what ? ` (falta ${what})` : ""}`);
-    }
-    try {
-      const rows = this.timelineStmt.all(threadId, beforeOrdinal, limit) as unknown as RawTimelineRow[];
-      return rows.map(timelineItem);
-    } catch (error) {
-      return this.fail(error);
-    }
+    const rows = this.withDb((db) => {
+      const q = this.ensureSchema(db);
+      if (!q?.timeline) {
+        const missing = this.schemaReport?.missing.filter((m) => m.features.includes("Actividad y cronología")) ?? [];
+        const what = missing.map((m) => (m.column ? `${m.table}.${m.column}` : `la tabla ${m.table}`)).join(", ");
+        throw new Error(`Cronología no disponible: el esquema de T3 cambió${what ? ` (falta ${what})` : ""}`);
+      }
+      return db.prepare(q.timeline).all(threadId, beforeOrdinal, limit) as unknown as RawTimelineRow[];
+    });
+    return rows.map(timelineItem);
   }
+}
+
+function cleanVersion(v: unknown): string | null {
+  return typeof v === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(v.trim()) ? v.trim() : null;
 }

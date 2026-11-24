@@ -100,11 +100,19 @@ Se evaluaron dos opciones:
 2. **`~/.t3/userdata/statev2.sqlite` en solo lectura**. Elegida porque:
    - Es lo que el propio servidor de T3 usa para responder a `t3_thread_list`: las tablas `orchestration_v2_projection_*` ya tienen threads, runs, ítems, peticiones pendientes y subagentes, con un esquema versionado por migraciones.
    - No necesita credenciales ni tocar el servidor de T3.
-   - Los cambios se detectan barato: `PRAGMA data_version` más tamaño y fecha del WAL, cada 500 ms. Con cambios se recalcula (unos 20 ms con 318 threads) y se envía al navegador por SSE solo lo que cambió. Cada 5 s se recalcula igualmente.
+   - Los cambios se detectan sin abrir la BD: `stat` (inodo, tamaño y fecha) de `statev2.sqlite` y de su `-wal`, del mapa y de `server-runtime.json`, más si el proceso de T3 sigue vivo, cada 500 ms. Con cambios se recalcula y se envía al navegador por SSE solo lo que cambió. Cada 5 s se recalcula igualmente (con T3 cerrado, sin abrir la BD).
 
 El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y `derivePendingBackgroundWork` de su bundle): run activo, último run «presentado» y trabajo en segundo plano que lo mantiene en `waiting`. Verificado el 2026-11-23: los 51 threads no archivados dieron el mismo estado que `t3_thread_list` uno a uno. Los subagentes nativos (sin runs) toman el estado del ítem `subagent` de su padre.
 
-Garantías de solo lectura: conexión `SQLITE_OPEN_READONLY` + `PRAGMA query_only`, sin `immutable` (la BD está en WAL), consultas cortas en autocommit para no frenar los checkpoints de T3, y ninguna escritura en `~/.t3`, `~/.claude` ni `~/.agentes`. Solo se leen además `server-runtime.json` (únicamente el `pid`, para saber si T3 está abierto) y `environment-id` (para los enlaces `t3-thread://`); de `~/.agentes`, solo `general.md` y la fecha de los ficheros de estado.
+Garantías de solo lectura y huella en `~/.t3`:
+
+- La conexión es `SQLITE_OPEN_READONLY` + `PRAGMA query_only` y solo está abierta mientras dura un recálculo o una petición (unos milisegundos); después se cierra. No retiene lecturas ni impide el checkpoint final de T3 al cerrarse.
+- Si no existe `statev2.sqlite-wal`, nadie tiene la BD abierta (en modo WAL ese fichero existe mientras haya una conexión): se abre con `immutable=1`, que no crea `-wal` ni `-shm` ni toma bloqueos.
+- Con T3 abierto, `-wal` y `-shm` son de T3 y el panel los usa unos milisegundos en cada recálculo.
+- Con T3 cerrado (pid de `server-runtime.json` muerto) y la BD sin cambios, no se abre: se reutiliza lo último leído y solo se actualizan el mapa, la hora y el estado de T3. Si la BD cambia o se sustituye (otro inodo), se vuelve a leer.
+- Única huella posible: si T3 se cerró sin limpiar su WAL (un cuelgue), al leer con ese `-wal` presente SQLite puede crear el `-shm` que falte.
+- Qué lee además: `server-runtime.json` (solo `pid` y `serverVersion`, y solo cuando cambia el fichero), `desktop-last-started-version` si no hay versión, y `environment-id` (para los enlaces `t3-thread://`); de `~/.agentes`, solo `general.md` y la fecha de los ficheros de estado.
+- No escribe nada en `~/.t3`, `~/.claude` ni `~/.agentes`.
 
 No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen sus propios threads en T3 con sus ítems.
 
