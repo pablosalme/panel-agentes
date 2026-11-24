@@ -38,7 +38,7 @@ Dos vistas (iconos arriba a la derecha):
 - **Ajustes** (icono de controles): proveedor, tipo, solo activos, ver archivados y tamaño de letra. La búsqueda está en la barra (`/` la enfoca). Todo se recuerda en el navegador.
 - **Responsive**: escritorio con columnas lado a lado; tableta con columnas que se desplazan con scroll-snap; móvil (desde 390 px) con una columna cada vez y sin scroll horizontal de página.
 - Modo claro, oscuro o automático. Con «reducir movimiento» del sistema no hay animaciones.
-- Punto de conexión junto al título (verde: en vivo; ámbar: reconectando; rojo: fuente no disponible) y aviso si T3 está cerrado.
+- Punto de conexión junto al título (verde: en vivo; ámbar: reconectando; rojo: fuente no disponible), aviso si T3 está cerrado y banner si el esquema de T3 no cuadra (qué falta exactamente).
 
 ## Fuente de datos: la base de datos de T3 en solo lectura
 
@@ -55,6 +55,15 @@ El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y
 Garantías de solo lectura: conexión `SQLITE_OPEN_READONLY` + `PRAGMA query_only`, sin `immutable` (la BD está en WAL), consultas cortas en autocommit para no frenar los checkpoints de T3, y ninguna escritura en `~/.t3`, `~/.claude` ni `~/.agentes`. Solo se leen además `server-runtime.json` (únicamente el `pid`, para saber si T3 está abierto) y `environment-id` (para los enlaces `t3-thread://`); de `~/.agentes`, solo `general.md` y la fecha de los ficheros de estado.
 
 No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen sus propios threads en T3 con sus ítems.
+
+### Cambios en el esquema de T3
+
+`src/data/schema.ts` declara qué tablas y columnas usa cada función del panel y las compara con la BD real (`pragma_table_info`, solo lectura) al abrirla, cuando cambia `PRAGMA schema_version` o la versión de T3 y, en cualquier caso, cada minuto. También compara la versión del servidor (`serverVersion` de `server-runtime.json`) y la última migración (`effect_sql_migrations`) con las probadas: 0.1.11 y 102 «ThreadItemCounts».
+
+- Si falta algo opcional (runs, peticiones, ítems, proyectos, PRs, tareas programadas…), esa parte sale vacía y el resto sigue: degradación parcial. El banner dice, por ejemplo, «falta la columna orchestration_v2_projection_runs.status (sin Estados (runs)). El resto funciona.».
+- Si falta la tabla de threads o una de sus columnas básicas, el panel no puede leer nada: banner rojo con lo que falta y la versión encontrada frente a la esperada, y se conserva el último estado conocido.
+- Si solo cambió la versión y todo lo que usa el panel está, no hay banner: sale en Ajustes, en `/api/health` y en el log.
+- `/api/health` devuelve el informe (`schema.missing`, `schema.degraded`, `schema.found`, `schema.expected`) y el log lo escribe cada vez que cambia.
 
 ### Organización de los agentes
 
@@ -73,7 +82,7 @@ No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen
 
 ## Límites conocidos
 
-- Depende del esquema interno de T3 (versión 0.1.11 del servidor). Si una actualización lo cambia, el panel mostrará «Fuente no disponible» con el error de SQLite hasta adaptar `src/data/queries.ts`.
+- Depende del esquema interno de T3 (probado con el servidor 0.1.11, migración 102). Si una actualización lo cambia, el panel dice qué tabla o columna falta y qué deja de funcionar (ver «Cambios en el esquema de T3»), pero hay que adaptar `src/data/queries.ts` y `src/data/schema.ts` para recuperarlo. Los cambios dentro de los JSON de `payload_json` no se detectan: si T3 renombra un campo, ese dato sale vacío sin aviso.
 - La lógica de estado es una réplica simplificada: no excluye los runs silenciosos de `/compact` ni el caso de bloqueo por límite de uso, así que en esos casos raros puede diferir de T3.
 - «Esperándote» incluye cualquier petición pendiente del thread, también preguntas de un hijo que el orquestador podría contestar.
 - Solo ve los agentes de este Mac (no los entornos enlazados).
@@ -90,6 +99,7 @@ src/data/queries.ts    SQL
 src/data/model.ts      estado → columna, tipo de agente, árbol, resúmenes
 src/data/mask.ts       enmascarado de secretos
 src/data/org.ts        mapa de orquestadores, papeles y avisos de configuración
+src/data/schema.ts     tablas y columnas que usa el panel, comprobación del esquema de T3
 public/                index.html, styles.css, app.js (sin dependencias)
-test/                  tests con fixtures inventadas (node --test)
+test/                  tests con fixtures inventadas (node --test); fixtures.ts tiene la BD inventada
 ```

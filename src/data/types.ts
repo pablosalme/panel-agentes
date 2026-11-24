@@ -117,9 +117,36 @@ export interface Agent {
   orphan: boolean;
 }
 
+/** Tabla o columna que el panel usa y no está en la BD de T3 (column null = falta la tabla). */
+export interface SchemaIssue {
+  table: string;
+  column: string | null;
+  /** Funciones del panel que se pierden por ello. */
+  features: string[];
+}
+
+/** Resultado de comparar el esquema real de T3 con el que espera el panel (schema.ts). */
+export interface SchemaReport {
+  /** Todo cuadra: tablas, columnas, versión de T3 y migración. */
+  ok: boolean;
+  /** Se pueden leer los threads (puede faltar algo opcional). */
+  compatible: boolean;
+  expected: { t3Version: string; migrationId: number; migrationName: string };
+  found: { t3Version: string | null; migrationId: number | null; migrationName: string | null };
+  missing: SchemaIssue[];
+  /** Funciones del panel desactivadas por lo que falta. */
+  degraded: string[];
+  versionChanged: boolean;
+  /** Una línea legible para el banner, la salud y el log. */
+  summary: string;
+  checkedAt: string;
+}
+
 export interface SourceState {
   ok: boolean;
   error: string | null;
+  /** Comprobación del esquema de T3; null si aún no se pudo abrir la BD. */
+  schema: SchemaReport | null;
   dbPath: string;
   t3Running: boolean | null;
   /** Id de entorno de T3, para los enlaces t3-thread:// que abren un thread en la app. */

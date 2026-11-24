@@ -1192,6 +1192,7 @@ function renderDetail() {
 const connEl = $("#conn");
 const connText = $("#conn-text");
 const updatedEl = $("#updated");
+const schemaEl = $("#schema-info");
 const banner = $("#banner");
 const statsEl = $("#stats");
 const projectsEl = $("#projects");
@@ -1300,14 +1301,24 @@ function renderStatus() {
   connText.textContent = text;
   updatedEl.textContent = `${text} · ${changedText}`;
 
+  const schema = src?.schema ?? null;
+  schemaEl.textContent = schema ? schema.summary : "";
+  schemaEl.hidden = !schema || schema.ok;
+
   let msg = "";
   let kind = "";
   if (store.conn === "reconnecting") {
-    msg = "Sin conexión con el servidor del panel. Reintentando; comprueba que «npm start» sigue en marcha.";
+    msg = "Sin conexión con el servidor del panel. Reintentando; comprueba que el servicio sigue en marcha («npm run service:status»).";
+    kind = "error";
+  } else if (src && !src.ok && schema && !schema.compatible) {
+    msg = `${schema.summary} Se muestra el último estado conocido.`;
     kind = "error";
   } else if (src && !src.ok) {
     msg = `No se puede leer la base de datos de T3 (${src.error ?? "error desconocido"}). Se muestra el último estado conocido.`;
     kind = "error";
+  } else if (schema?.missing.length) {
+    msg = schema.summary;
+    kind = "warn";
   } else if (src && src.t3Running === false) {
     msg = "T3 Code está cerrado: estos son los últimos datos guardados.";
     kind = "warn";

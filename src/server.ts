@@ -51,6 +51,24 @@ let lastFingerprint = "";
 let lastBuild = Date.now();
 const clients = new Set<ServerResponse>();
 
+/** Fecha y hora local para el log (launchd lo guarda en ~/Library/Logs/panel-agentes). */
+function log(level: "info" | "warn" | "error", message: string): void {
+  const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
+  if (level === "info") console.log(line);
+  else console.error(line);
+}
+
+/** Avisa en el log cuando cambia el resultado de la comprobación del esquema. */
+let loggedSchema = "";
+function logSchema(): void {
+  const report = current.source.schema;
+  const key = report ? `${report.compatible}|${report.summary}` : `sin-bd|${current.source.error}`;
+  if (key === loggedSchema) return;
+  loggedSchema = key;
+  if (!report) return;
+  log(!report.compatible ? "error" : report.missing.length ? "warn" : "info", report.summary);
+}
+
 function send(res: ServerResponse, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
@@ -76,13 +94,15 @@ function rebuild(): void {
   const sourceChanged =
     next.source.ok !== current.source.ok ||
     next.source.error !== current.source.error ||
-    next.source.t3Running !== current.source.t3Running;
+    next.source.t3Running !== current.source.t3Running ||
+    next.source.schema?.summary !== current.source.schema?.summary;
   if (next.source.ok) {
     serialized = nextSerialized;
     current = next;
   } else {
     current = { ...current, generatedAt: next.generatedAt, source: next.source };
   }
+  logSchema();
   if (upserts.length || removes.length || sourceChanged || orgChanged) {
     broadcast("patch", { generatedAt: current.generatedAt, source: current.source, upserts, removes, ...(orgChanged ? { org: current.org } : {}) });
   } else {
@@ -185,7 +205,17 @@ const server = createServer((req, res) => {
   }
 
   if (url.pathname === "/api/health") {
-    json(res, 200, { ok: current.source.ok, source: current.source, clients: clients.size });
+    const schema = current.source.schema;
+    json(res, 200, {
+      ok: current.source.ok,
+      schema: schema
+        ? { ok: schema.ok, compatible: schema.compatible, summary: schema.summary, expected: schema.expected, found: schema.found, missing: schema.missing, degraded: schema.degraded }
+        : null,
+      source: current.source,
+      agents: current.agents.length,
+      clients: clients.size,
+      uptimeSec: Math.round(process.uptime()),
+    });
     return;
   }
 
@@ -194,9 +224,9 @@ const server = createServer((req, res) => {
 
 server.on("error", (error: NodeJS.ErrnoException) => {
   if (error.code === "EADDRINUSE") {
-    console.error(`El puerto ${PORT} está ocupado. Usa otro: PANEL_PORT=4518 npm start`);
+    log("error", `El puerto ${PORT} está ocupado. Usa otro: PANEL_PORT=4518 npm start`);
   } else {
-    console.error(error);
+    log("error", String(error));
   }
   process.exit(1);
 });
@@ -205,9 +235,10 @@ server.listen(PORT, HOST, () => {
   const state = current.source.ok
     ? `${current.agents.length} threads leídos de ${source.dbPath}`
     : `fuente no disponible (${current.source.error}); reintento cada ${RETRY_MS / 1000} s`;
-  console.log(`Panel de agentes en http://${HOST}:${PORT}`);
-  console.log(`  ${state}`);
-  console.log("  Solo lectura. Ctrl+C para parar.");
+  log("info", `Panel de agentes en http://${HOST}:${PORT} (pid ${process.pid}, Node ${process.versions.node})`);
+  log(current.source.ok ? "info" : "warn", state);
+  logSchema();
+  if (process.stdout.isTTY) console.log("  Solo lectura. Ctrl+C para parar.");
 });
 
 function shutdown(): void {

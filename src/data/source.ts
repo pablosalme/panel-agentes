@@ -4,8 +4,15 @@ import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { buildTree, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
-import { SCHEDULED_SQL, THREADS_SQL, TIMELINE_SQL } from "./queries.ts";
-import type { MapRead, OrgRole, ScheduledTask, Snapshot, SourceState, ThreadRow, TimelineItem } from "./types.ts";
+import { SCHEDULED_SQL, TIMELINE_SQL, threadsSql } from "./queries.ts";
+import { checkSchema, readMigration, readSchemaInfo, type SchemaView, viewOf } from "./schema.ts";
+import type { MapRead, OrgRole, ScheduledTask, SchemaReport, Snapshot, SourceState, ThreadRow, TimelineItem } from "./types.ts";
+
+/** Cada cuánto se vuelve a comprobar el esquema aunque no haya cambiado nada (ms). */
+const SCHEMA_RECHECK_MS = 60_000;
+
+/** El esquema de T3 no permite leer threads; no hace falta cerrar la conexión. */
+class SchemaError extends Error {}
 
 export const DEFAULT_USERDATA = join(homedir(), ".t3", "userdata");
 /** Carpeta de reglas y estado de los agentes. Configurable con PANEL_AGENTES_DIR. */
@@ -27,7 +34,12 @@ export class T3Source {
   private threadsStmt: StatementSync | null = null;
   private timelineStmt: StatementSync | null = null;
   private versionStmt: StatementSync | null = null;
+  private schemaVersionStmt: StatementSync | null = null;
   private lastError: string | null = null;
+  private schemaReport: SchemaReport | null = null;
+  private schemaView: SchemaView | null = null;
+  private schemaKey = "";
+  private schemaCheckedAt = 0;
   readonly agentesDir: string;
   readonly mapPath: string;
   private mapCache: { key: string; read: MapRead } | null = null;
@@ -91,6 +103,7 @@ export class T3Source {
 
   /** Tareas programadas; si la tabla no existe (otra versión de T3), lista vacía. */
   private scheduled(db: DatabaseSync): ScheduledTask[] {
+    if (!this.schemaView?.has("tareas")) return [];
     try {
       return (db.prepare(SCHEDULED_SQL).all() as unknown as ScheduledRow[]).map(scheduledTask);
     } catch {
@@ -104,10 +117,55 @@ export class T3Source {
     const db = new DatabaseSync(this.dbPath, { readOnly: true, timeout: 1500 });
     db.exec("PRAGMA query_only = ON;");
     this.db = db;
-    this.threadsStmt = db.prepare(THREADS_SQL);
-    this.timelineStmt = db.prepare(TIMELINE_SQL);
     this.versionStmt = db.prepare("PRAGMA data_version");
+    this.schemaVersionStmt = db.prepare("PRAGMA schema_version");
+    this.schemaKey = "";
+    this.ensureSchema();
     return db;
+  }
+
+  /** Versión del servidor de T3: `serverVersion` de server-runtime.json o la última que arrancó. */
+  t3Version(): string | null {
+    const clean = (v: unknown) => (typeof v === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(v.trim()) ? v.trim() : null);
+    try {
+      const v = clean((JSON.parse(readFileSync(this.runtimePath, "utf8")) as { serverVersion?: unknown }).serverVersion);
+      if (v) return v;
+    } catch {
+      // sin runtime: se prueba el otro fichero
+    }
+    try {
+      return clean(readFileSync(join(this.runtimePath, "..", "desktop-last-started-version"), "utf8"));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Comprueba el esquema al abrir, cuando cambia (`PRAGMA schema_version` o la versión de T3) y,
+   * en cualquier caso, cada minuto. Si el resultado cambia, rehace las consultas preparadas.
+   */
+  private ensureSchema(): void {
+    const db = this.db;
+    if (!db) return;
+    const sv = (this.schemaVersionStmt?.get() as { schema_version: number } | undefined)?.schema_version ?? 0;
+    const t3 = this.t3Version();
+    const key = `${sv}|${t3}`;
+    if (key === this.schemaKey && Date.now() - this.schemaCheckedAt < SCHEMA_RECHECK_MS) return;
+    this.schemaCheckedAt = Date.now();
+    const info = readSchemaInfo(db);
+    const report = checkSchema(info, readMigration(db), t3);
+    const changed = key !== this.schemaKey || JSON.stringify(report.missing) !== JSON.stringify(this.schemaReport?.missing) || report.summary !== this.schemaReport?.summary;
+    this.schemaKey = key;
+    this.schemaReport = report;
+    if (!changed && (this.threadsStmt || !report.compatible)) return;
+    this.schemaView = viewOf(info);
+    this.threadsStmt = report.compatible ? db.prepare(threadsSql(this.schemaView)) : null;
+    this.timelineStmt = this.schemaView.has("actividad") ? db.prepare(TIMELINE_SQL) : null;
+  }
+
+  /** Último informe del esquema (null si la BD no se ha podido abrir). */
+  schema(): SchemaReport | null {
+    return this.schemaReport;
   }
 
   close(): void {
@@ -120,6 +178,7 @@ export class T3Source {
     this.threadsStmt = null;
     this.timelineStmt = null;
     this.versionStmt = null;
+    this.schemaVersionStmt = null;
   }
 
   private fail(error: unknown): never {
@@ -181,6 +240,7 @@ export class T3Source {
     return {
       ok,
       error: ok ? null : this.lastError,
+      schema: this.schemaReport,
       dbPath: this.dbPath,
       t3Running: this.t3Running(),
       environmentId: this.environmentId(),
@@ -191,7 +251,9 @@ export class T3Source {
   snapshot(): Snapshot {
     try {
       this.open();
-      const rows = this.threadsStmt?.all() as unknown as ThreadRow[];
+      this.ensureSchema();
+      if (!this.threadsStmt) throw new SchemaError(this.schemaReport?.summary ?? "Esquema de T3 no disponible");
+      const rows = this.threadsStmt.all() as unknown as ThreadRow[];
       const nowMs = Date.now();
       const agents = buildTree(rows.map((row) => rowToAgent(row, nowMs)));
       const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
@@ -199,7 +261,7 @@ export class T3Source {
       return { generatedAt: new Date().toISOString(), source: this.state(true), agents, org };
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
-      this.close();
+      if (!(error instanceof SchemaError)) this.close();
       return {
         generatedAt: new Date().toISOString(),
         source: this.state(false),
@@ -212,7 +274,16 @@ export class T3Source {
   timeline(threadId: string, beforeOrdinal: number, limit: number): TimelineItem[] {
     try {
       this.open();
-      const rows = this.timelineStmt?.all(threadId, beforeOrdinal, limit) as unknown as RawTimelineRow[];
+    } catch (error) {
+      return this.fail(error);
+    }
+    if (!this.timelineStmt) {
+      const missing = this.schemaReport?.missing.filter((m) => m.features.includes("Actividad y cronología")) ?? [];
+      const what = missing.map((m) => (m.column ? `${m.table}.${m.column}` : `la tabla ${m.table}`)).join(", ");
+      throw new Error(`Cronología no disponible: el esquema de T3 cambió${what ? ` (falta ${what})` : ""}`);
+    }
+    try {
+      const rows = this.timelineStmt.all(threadId, beforeOrdinal, limit) as unknown as RawTimelineRow[];
       return rows.map(timelineItem);
     } catch (error) {
       return this.fail(error);
