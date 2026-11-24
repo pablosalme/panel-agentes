@@ -13,6 +13,7 @@ import {
   type ToolCallRow,
   tokensFromRow,
   totalTokens,
+  waitState,
 } from "../src/data/metrics.ts";
 import { buildTree, classifyWaits, rowToAgent } from "../src/data/model.ts";
 import type { Agent, ThreadRow } from "../src/data/types.ts";
@@ -206,6 +207,37 @@ describe("hoy", () => {
     assert.equal(by.get(`${T}09:00:00.000Z`), "orquestador");
     assert.equal(by.get(`${T}10:00:00.000Z`), "pablo");
     assert.deepEqual([t.counts.waitOrq, t.counts.waitPablo], [1, 1]);
+  });
+
+  it("respeta el estado de la petición: cancelada o caducada no sigue pendiente", () => {
+    const t = buildToday(
+      {
+        since: `${T}00:00:00.000Z`,
+        starts: [],
+        runs: [],
+        waits: [
+          { id: "p", thread_id: "raiz", kind: "user_input", created_at: `${T}08:00:00.000Z`, resolved_at: null, status: "pending" },
+          { id: "c", thread_id: "raiz", kind: "user_input", created_at: `${T}08:01:00.000Z`, resolved_at: null, status: "cancelled" },
+          { id: "e", thread_id: "raiz", kind: "user_input", created_at: `${T}08:02:00.000Z`, resolved_at: null, status: "expired" },
+          { id: "r", thread_id: "raiz", kind: "user_input", created_at: `${T}08:03:00.000Z`, resolved_at: `${T}08:04:00.000Z`, status: "resolved" },
+          { id: "k", thread_id: "hijo", kind: "user_input_request", created_at: `${T}08:05:00.000Z`, resolved_at: null, status: "failed" },
+        ],
+        tokens: null,
+        missing: [],
+      },
+      byId,
+      new Set(["orq"]),
+      new Date(`${T}12:00:00.000Z`),
+    );
+    const by = new Map(t.events.map((e) => [e.at, e]));
+    assert.equal(by.get(`${T}08:00:00.000Z`)?.waitState, "pending");
+    assert.equal(by.get(`${T}08:01:00.000Z`)?.waitState, "cancelled");
+    assert.equal(by.get(`${T}08:02:00.000Z`)?.waitState, "expired");
+    assert.equal(by.get(`${T}08:03:00.000Z`)?.waitState, "resolved");
+    assert.equal(by.get(`${T}08:05:00.000Z`)?.waitState, "closed");
+    assert.equal(by.get(`${T}08:05:00.000Z`)?.waitFor, "orquestador", "una cerrada sin fecha no escala por tiempo");
+    assert.equal(waitState("waiting"), "pending");
+    assert.equal(waitState("completed"), "resolved");
   });
 
   it("startOfToday es la medianoche local", () => {

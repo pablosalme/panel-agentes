@@ -143,6 +143,8 @@ export interface TodayEvent {
   /** Error enmascarado (fail) o tipo de petición (wait). */
   detail: string | null;
   waitFor?: WaitAudience;
+  /** Cómo acabó la petición: sigue pendiente, resuelta, cancelada, caducada u otra cosa (cerrada). */
+  waitState?: "pending" | "resolved" | "cancelled" | "expired" | "closed";
   resolvedAt?: string | null;
   /** Duración del run (done, fail) o de la espera (wait). */
   durationMs?: number | null;

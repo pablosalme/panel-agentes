@@ -15,6 +15,8 @@
  * @typedef {import("../src/data/types.ts").TodayEvent} TodayEvent
  */
 
+import { loadTimelineInto, newTimelineState, safeHref, todayCounts, todayKind, waitOutcome } from "./logic.js";
+
 // ---------- constantes ----------
 
 /** @type {{ id: Column, title: string, short: string }[]} */
@@ -1230,11 +1232,6 @@ const TODAY_KINDS = [
   { id: "waitOrq", label: "esperaron a su orquestador", icon: "bell", col: "pausa" },
 ];
 
-/** @param {TodayEvent} e */
-function todayKind(e) {
-  return e.kind === "wait" ? (e.waitFor === "orquestador" ? "waitOrq" : "waitPablo") : e.kind;
-}
-
 /** Texto de un suceso. @param {TodayEvent} e @param {Agent | undefined} a */
 function todayText(e, a) {
   const child = a && (a.kind === "hijo" || a.kind === "subagente");
@@ -1247,8 +1244,7 @@ function todayText(e, a) {
       return `Falló${e.durationMs != null ? ` tras ${fmtDur(e.durationMs)}` : ""}`;
     default: {
       const who = e.waitFor === "orquestador" ? "Esperó a su orquestador" : "Te esperó";
-      const how = e.resolvedAt ? ` · resuelta en ${fmtDur(e.durationMs ?? null)}` : " · sigue pendiente";
-      return `${who}: ${e.detail ?? "petición"}${how}`;
+      return `${who}: ${e.detail ?? "petición"}${waitOutcome(e, fmtDur)}`;
     }
   }
 }
@@ -1276,9 +1272,9 @@ function renderToday() {
     return;
   }
   const events = data.events.filter((e) => todayMatches(getAgent(e.threadId)));
-  /** @type {Record<string, number>} */
-  const counts = { start: 0, done: 0, fail: 0, waitPablo: 0, waitOrq: 0 };
-  for (const e of events) counts[todayKind(e)] += 1;
+  // Sin filtros de la barra, los totales del servidor (cuentan todo el día aunque la lista llegue
+  // cortada a 600). Con filtros, se cuentan los sucesos recibidos que pasan el filtro.
+  const counts = todayCounts(data, events, Boolean(prefs.project || prefs.provider || prefs.kind || prefs.text));
   const shown = prefs.todayKinds.length ? events.filter((e) => prefs.todayKinds.includes(todayKind(e))) : events;
   const day = new Date(data.since).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
 
@@ -1340,16 +1336,7 @@ function renderToday() {
 const detail = $("#detail");
 const detailInner = $("#detail-inner");
 const scrim = $("#scrim");
-const timelineState = {
-  /** @type {string | null} */
-  id: null,
-  /** @type {TimelineItem[]} */
-  items: [],
-  hasMore: false,
-  loading: false,
-  error: "",
-  lastUpdated: "",
-};
+const timelineState = newTimelineState();
 
 /** @param {string | null} id */
 function select(id) {
@@ -1368,6 +1355,7 @@ function select(id) {
       timelineState.hasMore = false;
       timelineState.error = "";
       timelineState.lastUpdated = "";
+      timelineState.again = false;
       void loadTimeline(false);
     }
     if (prev !== id) detail.scrollTop = 0;
@@ -1382,45 +1370,17 @@ function select(id) {
 }
 
 /** @param {boolean} older true para la página anterior; false para refrescar la más nueva */
-async function loadTimeline(older) {
-  const id = timelineState.id;
-  if (!id || timelineState.loading) return;
-  timelineState.loading = true;
-  const before = older && timelineState.items.length ? timelineState.items[timelineState.items.length - 1].ordinal : "";
-  try {
-    const res = await fetch(`/api/timeline?thread=${encodeURIComponent(id)}&limit=${TIMELINE_PAGE}${before !== "" ? `&before=${before}` : ""}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = /** @type {{ items: TimelineItem[], hasMore: boolean }} */ (await res.json());
-    if (timelineState.id !== id) return;
-    if (older) {
-      timelineState.items.push(...body.items);
-      timelineState.hasMore = body.hasMore;
-    } else {
-      const known = new Set(timelineState.items.map((i) => i.id));
-      const fresh = new Map(body.items.map((i) => [i.id, i]));
-      const minOrdinal = body.items.length ? body.items[body.items.length - 1].ordinal : Number.MAX_SAFE_INTEGER;
-      const rest = timelineState.items.filter((i) => !fresh.has(i.id) && i.ordinal < minOrdinal);
-      for (const item of body.items) if (timelineState.items.length && !known.has(item.id)) /** @type {any} */ (item).isNew = true;
-      timelineState.items = [...body.items, ...rest];
-      if (!rest.length) timelineState.hasMore = body.hasMore;
-    }
-    timelineState.error = "";
-  } catch (error) {
-    timelineState.error = `No se pudo cargar la cronología (${error instanceof Error ? error.message : String(error)}). Se reintentará.`;
-  } finally {
-    timelineState.loading = false;
-    renderDetail();
-  }
-}
-
-/** Solo enlaces http(s): un javascript: o data: de la BD no llega a un href. @param {string} url */
-function safeHref(url) {
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" || u.protocol === "http:" ? u.href : undefined;
-  } catch {
-    return undefined;
-  }
+function loadTimeline(older) {
+  return loadTimelineInto(
+    timelineState,
+    older,
+    async (id, before) => {
+      const res = await fetch(`/api/timeline?thread=${encodeURIComponent(id)}&limit=${TIMELINE_PAGE}${before !== null ? `&before=${before}` : ""}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return /** @type {{ items: TimelineItem[], hasMore: boolean }} */ (await res.json());
+    },
+    renderDetail,
+  );
 }
 
 /** @param {string} label @param {Node | string | null | undefined} value */

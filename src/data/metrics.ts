@@ -235,6 +235,16 @@ const WAIT_KIND_LABEL: Record<string, string> = {
   link_request: "enlace",
 };
 
+/** Estado de una petición o tarjeta de espera de T3 → cómo acabó (para «Hoy»). */
+export function waitState(status: string | null | undefined): NonNullable<TodayEvent["waitState"]> {
+  const s = (status ?? "").toLowerCase();
+  if (s === "pending" || s === "waiting" || s === "running") return "pending";
+  if (["resolved", "completed", "answered", "approved", "denied", "rejected", "declined"].includes(s)) return "resolved";
+  if (s.startsWith("cancel") || s === "interrupted" || s === "superseded" || s === "aborted") return "cancelled";
+  if (s.startsWith("expir") || s === "timed_out" || s === "timeout") return "expired";
+  return "closed";
+}
+
 /** Máximo de sucesos que se mandan al navegador (los más recientes). */
 const TODAY_MAX = 600;
 
@@ -264,10 +274,12 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
   for (const w of input.waits) {
     const agent = agents.get(w.thread_id);
     const resolved = w.resolved_at && Number.isFinite(ms(w.resolved_at)) ? w.resolved_at : null;
+    const state = waitState(w.status);
     // La que sigue pendiente se clasifica como en el kanban; las demás, por su tipo y por lo que
-    // tardaron (una pregunta que esperó más del límite pasó a Pablo).
+    // tardaron (una pregunta que esperó más del límite pasó a Pablo). Una cancelada o caducada
+    // sin fecha de cierre no cuenta como que sigue esperando.
     const live = agent?.waitingOnUser && agent.waitingOnUser.requestId === w.id ? agent.waitingOnUser.for : null;
-    const waitedMs = (resolved ? ms(resolved) : now.getTime()) - ms(w.created_at);
+    const waitedMs = resolved ? ms(resolved) - ms(w.created_at) : state === "pending" ? now.getTime() - ms(w.created_at) : Number.NaN;
     const audience =
       live ??
       (agent
@@ -279,6 +291,7 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
       threadId: w.thread_id,
       detail: WAIT_KIND_LABEL[w.kind] ?? oneLine(maskSecrets(w.kind), 40),
       waitFor: audience,
+      waitState: state,
       resolvedAt: resolved,
       durationMs: resolved ? Math.max(0, ms(resolved) - ms(w.created_at)) : null,
     });
