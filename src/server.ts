@@ -266,7 +266,7 @@ const server = createServer((req, res) => {
 
 server.on("error", (error: NodeJS.ErrnoException) => {
   if (error.code === "EADDRINUSE") {
-    log("error", `El puerto ${PORT} está ocupado. Usa otro: PANEL_PORT=4518 npm start`);
+    log("error", `El puerto ${PORT} está ocupado (¿el servicio de launchd? «npm run service:status»). Usa otro: PANEL_PORT=4518 npm start`);
   } else {
     log("error", String(error));
   }

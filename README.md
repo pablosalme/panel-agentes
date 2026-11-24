@@ -2,23 +2,44 @@
 
 Qué es: panel web local, en vivo y de solo lectura, con todos los agentes de T3 Code de este Mac (orquestadores, hijos delegados y subagentes nativos de cualquier proveedor) en un kanban, con sus relaciones padre-hijo.
 Para quién: Pablo, para tenerlo abierto en el navegador o en una segunda pantalla.
-Estado: v1 funcional (2026-11-23); rediseño responsive y mapa de orquestadores (2026-11-24). Solo monitoriza; no controla agentes.
+Estado: v1 funcional (2026-11-23); rediseño responsive, mapa de orquestadores, servicio de launchd, detección de cambios de esquema, esperas por destinatario con notificaciones, métricas, vista Hoy y entornos enlazados (2026-11-24). Solo monitoriza; no controla agentes.
 
 ## Arranque
 
 Requiere Node 24 o superior (usa `node:sqlite` y ejecuta TypeScript sin compilar). Probado con Node 26.
 
+### Como servicio (lo normal)
+
+Un LaunchAgent de usuario lo arranca al iniciar sesión y lo relanza si se cae; no depende de ninguna terminal ni sesión.
+
 ```sh
 cd ~/dev/lab/panel-agentes
-npm install        # solo la primera vez; instala herramientas de desarrollo (tsc, biome)
-npm start          # sirve en http://127.0.0.1:4517
-npm run open       # en otra terminal: lo abre en el navegador
+npm install                  # solo la primera vez (herramientas de desarrollo: tsc, biome)
+npm run service:install      # genera el plist, lo carga y comprueba que responde
+npm run service:status       # estado en launchd, salud, esquema y notificaciones
+npm run open                 # lo abre en el navegador: http://127.0.0.1:4517
+npm run service:uninstall    # lo descarga y manda el plist a la Papelera
 ```
 
-- Puerto: 4517 por defecto. Para cambiarlo: `PANEL_PORT=4600 npm start` o `npm start -- --port 4600`. Si está ocupado, lo dice y sale.
-- Escucha solo en `127.0.0.1`. Ctrl+C lo para.
+- Plist: `~/Library/LaunchAgents/com.pablosalme.panel-agentes.plist`, generado desde el repo (no editarlo a mano: reinstalar). `RunAtLoad` y `KeepAlive`; launchd lo relanza como mucho cada 10 s si muere.
+- Ejecuta `src/server.ts` del repo con la ruta absoluta del primer `node` del PATH al instalar (por ejemplo `/opt/homebrew/bin/node`, que sobrevive a las actualizaciones de Homebrew). Si cambias de Node o mueves el repo, vuelve a instalar.
+- Log: `~/Library/Logs/panel-agentes/panel.log` (arranque, cambios en el esquema de T3, notificaciones y errores). No rota: es poco, pero se puede vaciar a mano.
+- Tras cambiar el código (o un `git pull`), reinícialo: `launchctl kickstart -k gui/$(id -u)/com.pablosalme.panel-agentes`.
+- Variables al instalar: `PANEL_NOTIFY=0`, `PANEL_PORT`, `T3_DB`, `T3_USERDATA` y `PANEL_AGENTES_DIR` puestas al ejecutar `service:install` se copian al plist (por ejemplo `PANEL_NOTIFY=0 npm run service:install`).
+- `service:install` se niega si el puerto lo ocupa otro proceso; si el servicio ya estaba cargado, lo reinstala.
+- Diagnóstico a mano: `launchctl print gui/$(id -u)/com.pablosalme.panel-agentes`.
+
+### A mano (desarrollo)
+
+```sh
+PANEL_PORT=4518 npm start    # Ctrl+C lo para; el 4517 lo usa el servicio
+```
+
+- Puerto: 4517 por defecto; `PANEL_PORT=4600 npm start` o `npm start -- --port 4600`. Si está ocupado, lo dice y sale.
+- Escucha solo en `127.0.0.1`.
 - Otras rutas: `T3_DB=/ruta/statev2.sqlite` o `T3_USERDATA=/ruta/userdata` si T3 guarda los datos en otro sitio; `PANEL_AGENTES_DIR=/ruta` si las reglas y el estado de los orquestadores no están en `~/.agentes`.
 - Comprobaciones: `npm test`, `npm run typecheck`, `npm run lint` (o todo junto con `npm run check`).
+- Rutas HTTP (todas GET): `/` (panel), `/api/events` (SSE en vivo), `/api/snapshot`, `/api/timeline?thread=…`, `/api/today` y `/api/health` (salud, esquema, esperas y notificaciones).
 
 ## Qué muestra
 
@@ -132,6 +153,8 @@ T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_e
 src/server.ts          servidor HTTP + SSE (127.0.0.1)
 src/notify.ts          notificaciones de macOS de lo nuevo que te espera
 src/open.ts            npm run open
+scripts/service.ts     npm run service:install | service:uninstall | service:status
+scripts/launchd.ts     plist del LaunchAgent y elección de node (puro, con tests)
 src/data/source.ts     lector SQLite en solo lectura, huella de cambios, cronología
 src/data/queries.ts    SQL
 src/data/model.ts      estado → columna, tipo de agente, árbol, resúmenes

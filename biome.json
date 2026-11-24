@@ -4,7 +4,8 @@
     "includes": [
       "src/**",
       "public/**",
-      "test/**"
+      "test/**",
+      "scripts/**"
     ]
   },
   "linter": {

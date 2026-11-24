@@ -10,9 +10,12 @@
   "scripts": {
     "start": "node src/server.ts",
     "open": "node src/open.ts",
+    "service:install": "node scripts/service.ts install",
+    "service:uninstall": "node scripts/service.ts uninstall",
+    "service:status": "node scripts/service.ts status",
     "test": "node --test test/",
     "typecheck": "tsc --noEmit",
-    "lint": "biome lint src public test",
+    "lint": "biome lint src public test scripts",
     "check": "npm run typecheck && npm run lint && npm test"
   },
   "devDependencies": {
