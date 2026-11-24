@@ -584,9 +584,10 @@ main { padding: 12px var(--gutter) 40px; }
 .g-trabajando > .org-title::before { content: ""; align-self: center; width: 10px; height: 10px; border-radius: 50%; background: var(--c-trabajando); }
 .g-quietos > .org-title::before { content: ""; align-self: center; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--text-3); }
 
-/* Los grupos vivos comparten fila si caben; cada uno ocupa en proporción a sus fichas y sus fichas llenan su ancho. */
+/* Los grupos vivos comparten fila si caben; cada uno ocupa en proporción a sus fichas y sus fichas llenan su ancho
+   (con un tope por ficha: una sola no se estira a toda la pantalla). */
 .org-live { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px 24px; }
-.org-live > .org-group { --n: 1; flex: var(--n) 1 calc(var(--n) * 20rem + (var(--n) - 1) * 12px); }
+.org-live > .org-group { --n: 1; flex: var(--n) 1 calc(var(--n) * 20rem + (var(--n) - 1) * 12px); max-width: calc(var(--n) * 32rem + (var(--n) - 1) * 12px); }
 .org-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 12px; align-items: start; }
 .org-grid:empty { display: none; }
 /* «Sin orquestador» bajo los quietos: una ficha de ancho normal, no estirada. */
