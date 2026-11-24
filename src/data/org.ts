@@ -215,12 +215,12 @@ export function analyzeOrg(agents: Agent[], map: MapRead, scheduled: ScheduledTa
     extra += 1;
   }
 
-  // Pines y ámbitos repetidos (solo lo vivo).
+  // Ámbitos repetidos (solo lo vivo). El pin no se avisa: Pablo desfija orquestadores a propósito
+  // y el panel lo enseña como dato neutro (icono de pin en la ficha).
   const byScope = new Map<string, string[]>();
   for (const node of nodes) {
     const a = byId.get(node.threadId);
     if (!a || a.archived || node.role === "supervisor") continue;
-    if (!a.pinned) warnings.push({ kind: "not_pinned", threadId: a.id, scope: node.scope, text: `«${a.title}» no está fijado` });
     const key = normScope(node.scope);
     byScope.set(key, [...(byScope.get(key) ?? []), a.id]);
   }

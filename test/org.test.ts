@@ -173,7 +173,7 @@ describe("analyzeOrg", () => {
       ],
     );
     const byKind = (k: string) => org.warnings.filter((w) => w.kind === k).map((w) => w.threadId);
-    assert.deepEqual(byKind("not_pinned"), [ID.web], "el Supervisor no necesita pin y lo archivado no cuenta");
+    assert.deepEqual(byKind("not_pinned"), [], "estar sin fijar no es un aviso de configuración");
     assert.deepEqual(byKind("scope_mismatch"), [ID.blog]);
     assert.deepEqual(byKind("not_in_map"), ["t-suelto"], "lo archivado no se avisa");
     assert.deepEqual(byKind("no_state_file"), [ID.blog]);
@@ -210,5 +210,13 @@ describe("analyzeOrg", () => {
       ],
     );
     assert.ok(!org.warnings.some((w) => w.kind === "not_in_map"), "sin mapa no tiene sentido avisar de que falta en él");
+  });
+
+  it("un orquestador desfijado no genera avisos y conserva el dato del pin", () => {
+    const agents = buildTree([agent(ID.general, "Orquestador · general", { pinned_at: null }), agent(ID.web, "Orquestador · marca/web")]);
+    const org = analyzeOrg(agents, mapRead(MAPA), [], () => "2030-01-01T00:00:00.000Z");
+    assert.ok(!org.warnings.some((w) => w.threadId === ID.general), "sin avisos para el desfijado");
+    assert.equal(agents.find((a) => a.id === ID.general)?.pinned, false);
+    assert.equal(agents.find((a) => a.id === ID.web)?.pinned, true);
   });
 });

@@ -174,7 +174,6 @@ export type WarningKind =
   | "map_missing"
   | "map_archived"
   | "not_in_map"
-  | "not_pinned"
   | "scope_mismatch"
   | "duplicate_scope"
   | "no_state_file"

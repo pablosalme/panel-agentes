@@ -668,7 +668,6 @@ const WARN_ICON = {
   map_missing: "alert",
   map_archived: "archive",
   not_in_map: "alert",
-  not_pinned: "pin-off",
   scope_mismatch: "edit",
   duplicate_scope: "alert",
   no_state_file: "info",
@@ -790,7 +789,8 @@ function laneEl(a, node, roots, all, stop) {
   const status = [];
   if (waiting) status.push(h("span", { class: "badge wait", title: `${waiting} ${waiting === 1 ? "cosa te espera" : "cosas te esperan"}` }, [icon("bell"), String(waiting)]));
   else if (a.column === "trabajando" || a.column === "cola") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
-  if (warns.length) status.push(h("span", { class: "badge warn", title: warns.map((w) => w.text).join("\n") }, [icon(warns.some((w) => w.kind === "not_pinned") ? "pin-off" : "alert")]));
+  if (warns.length) status.push(h("span", { class: "badge warn", title: warns.map((w) => w.text).join("\n") }, [icon("alert")]));
+  if (a.pinned) status.push(h("span", { class: "pin-mark", title: "Fijado en T3" }, [icon("pin", "ico pin-ico")]));
 
   const sub = [];
   if (ROLE_TEXT[role]) sub.push(h("span", { class: "role" }, [ROLE_TEXT[role]]));
