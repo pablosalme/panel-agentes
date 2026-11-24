@@ -1376,6 +1376,16 @@ async function loadTimeline(older) {
   }
 }
 
+/** Solo enlaces http(s): un javascript: o data: de la BD no llega a un href. @param {string} url */
+function safeHref(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** @param {string} label @param {Node | string | null | undefined} value */
 function kv(label, value) {
   return [h("dt", {}, [label]), h("dd", {}, [value ?? "—"])];
@@ -1519,7 +1529,7 @@ function renderDetail() {
         providerChip(a),
         h("span", { class: "chip", style: { "--prov": projectColor(a.projectId) }, title: a.workspaceRoot ?? a.projectTitle }, [a.projectTitle]),
         orgNode(a.id) ? null : h("span", { class: "chip plain" }, [icon(a.kind), KIND_LABEL[a.kind]]),
-        ...a.pullRequests.map((pr) => h("a", { class: "chip plain", href: pr.url, target: "_blank", rel: "noopener noreferrer", title: `${pr.repository}#${pr.number}${pr.state ? ` (${pr.state})` : ""}` }, [icon("pr"), `#${pr.number}`])),
+        ...a.pullRequests.map((pr) => h("a", { class: "chip plain", href: safeHref(pr.url), target: "_blank", rel: "noopener noreferrer", title: `${pr.repository}#${pr.number}${pr.state ? ` (${pr.state})` : ""}` }, [icon("pr"), `#${pr.number}`])),
       ]),
       orgBox(a),
       h("div", { class: `now${live ? " live" : ""}` }, [icon(a.now?.icon ?? "dot"), h("span", {}, [nowText])]),

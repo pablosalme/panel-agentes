@@ -13,6 +13,12 @@ import { fullSchemaInfo, type SchemaView, T, viewOf } from "./schema.ts";
 const ACTIVE_RUN = "('preparing','starting','running','waiting')";
 const LIVE_RUN = "('preparing','starting','running')";
 
+/**
+ * Margen que se lee de más tras lo que se enseña: el texto se enmascara entero y se recorta después
+ * (mask.ts), así que un secreto que empieza dentro de lo visible llega completo al enmascarado.
+ */
+export const MASK_MARGIN = 2000;
+
 /** Texto del último ítem o de la cronología: el primer campo de texto que tenga el payload. */
 const itemText = (alias: string, max: number) => `substr(COALESCE(json_extract(${alias}.payload_json, '$.text'),
                   json_extract(${alias}.payload_json, '$.prompt'),
@@ -21,7 +27,7 @@ const itemText = (alias: string, max: number) => `substr(COALESCE(json_extract($
                   json_extract(${alias}.payload_json, '$.fileName'),
                   json_extract(${alias}.payload_json, '$.pattern'),
                   json_extract(${alias}.payload_json, '$.label'),
-                  json_extract(${alias}.payload_json, '$.failure.message')), 1, ${max})`;
+                  json_extract(${alias}.payload_json, '$.failure.message')), 1, ${max + MASK_MARGIN})`;
 
 const WAIT_CARDS = "('secret_request','link_request','user_input_request','approval_request')";
 
@@ -174,7 +180,7 @@ export function threadsSql(s: SchemaView): string {
       "last.status AS last_item_status",
       "json_extract(last.payload_json, '$.title') AS last_item_title",
       "json_extract(last.payload_json, '$.toolName') AS last_item_tool",
-      "substr(CAST(json_extract(last.payload_json, '$.input') AS TEXT), 1, 400) AS last_item_input",
+      `substr(CAST(json_extract(last.payload_json, '$.input') AS TEXT), 1, ${400 + MASK_MARGIN}) AS last_item_input`,
       `${itemText("last", 400)} AS last_item_text`,
       "last.updated_at AS last_item_updated_at",
     );
@@ -202,7 +208,7 @@ export function threadsSql(s: SchemaView): string {
   cols.push(
     estado && actividad
       ? `(
-    SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, 300)
+    SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, ${300 + MASK_MARGIN})
     FROM ${T.items} err
     WHERE presented.status = 'failed' AND err.thread_id = t.thread_id
       AND err.run_id = presented.run_id AND err.type = 'error' AND err.status = 'failed'
@@ -284,7 +290,7 @@ SELECT
   json_extract(i.payload_json, '$.startedAt') AS started_at,
   json_extract(i.payload_json, '$.title') AS title,
   json_extract(i.payload_json, '$.toolName') AS tool,
-  substr(CAST(json_extract(i.payload_json, '$.input') AS TEXT), 1, 600) AS input,
+  substr(CAST(json_extract(i.payload_json, '$.input') AS TEXT), 1, ${600 + MASK_MARGIN}) AS input,
   ${itemText("i", 600)} AS text
 FROM ${T.items} i
 WHERE i.thread_id = ? AND i.ordinal < ? AND i.type NOT IN ('checkpoint')
@@ -380,7 +386,7 @@ WHERE created_at >= ? AND deleted_at IS NULL
 export function todayRunsSql(s: SchemaView): string {
   const error = s.has("actividad")
     ? `(
-    SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, 300)
+    SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, ${300 + MASK_MARGIN})
     FROM ${T.items} err
     WHERE r.status = 'failed' AND err.thread_id = r.thread_id AND err.run_id = r.run_id
       AND err.type = 'error' AND err.status = 'failed'
@@ -394,7 +400,7 @@ export function todayRunsSql(s: SchemaView): string {
 UNION ALL
 SELECT json_extract(si.payload_json, '$.childThreadId') AS thread_id, si.turn_item_id AS run_id, si.status,
   json_extract(si.payload_json, '$.startedAt') AS started_at, json_extract(si.payload_json, '$.completedAt') AS completed_at,
-  CASE WHEN si.status = 'failed' THEN substr(CAST(json_extract(si.payload_json, '$.result') AS TEXT), 1, 300) END AS error
+  CASE WHEN si.status = 'failed' THEN substr(CAST(json_extract(si.payload_json, '$.result') AS TEXT), 1, ${300 + MASK_MARGIN}) END AS error
 FROM ${T.items} si
 WHERE si.thread_id IN (SELECT thread_id FROM ${T.runs} WHERE requested_at >= ?1 OR completed_at >= ?1 OR status IN ${ACTIVE_RUN})
   AND si.type = 'subagent' AND si.status IN ('completed', 'failed')

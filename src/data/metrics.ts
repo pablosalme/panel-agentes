@@ -173,7 +173,7 @@ export function detectLoop(calls: ToolCallRow[], window = LOOP_WINDOW, threshold
   for (const entry of counts.values()) if (!best || entry.n > best.n) best = entry;
   if (!best || best.n < threshold) return null;
   const name = shortToolName(best.call.tool) || LOOP_LABELS[best.call.type] || best.call.type;
-  const arg = maskSecrets(oneLine(argumentOf(best.call.sig), 70));
+  const arg = oneLine(maskSecrets(argumentOf(best.call.sig)), 70);
   return { count: best.n, window: recent.length, label: maskSecrets(`${name}${arg ? ` «${arg}»` : ""}`) };
 }
 
@@ -250,7 +250,7 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
   for (const r of input.runs) {
     if (r.status === "failed") {
       const durationMs = Number.isFinite(ms(r.started_at)) ? Math.max(0, ms(r.completed_at) - ms(r.started_at)) : null;
-      events.push({ at: r.completed_at, kind: "fail", threadId: r.thread_id, detail: maskSecrets(oneLine(r.error, 200)) || null, durationMs });
+      events.push({ at: r.completed_at, kind: "fail", threadId: r.thread_id, detail: oneLine(maskSecrets(r.error), 200) || null, durationMs });
     } else if (r.status === "completed") {
       const prev = lastDone.get(r.thread_id);
       if (!prev || r.completed_at > prev.completed_at) lastDone.set(r.thread_id, r);
@@ -277,7 +277,7 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
       at: w.created_at,
       kind: "wait",
       threadId: w.thread_id,
-      detail: WAIT_KIND_LABEL[w.kind] ?? maskSecrets(oneLine(w.kind, 40)),
+      detail: WAIT_KIND_LABEL[w.kind] ?? oneLine(maskSecrets(w.kind), 40),
       waitFor: audience,
       resolvedAt: resolved,
       durationMs: resolved ? Math.max(0, ms(resolved) - ms(w.created_at)) : null,

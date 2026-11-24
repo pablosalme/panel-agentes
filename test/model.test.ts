@@ -427,6 +427,21 @@ describe("¿A quién espera? (classifyWait)", () => {
     assert.equal(escalateMinFromEnv({ PANEL_ESCALATE_MIN: "abc" }), 10);
   });
 
+  it("rawKind y los PRs también salen enmascarados", () => {
+    const a = rowToAgent(
+      row({
+        pending_request_kind: "raro sk-ant-abcdefghijklmnopqrst",
+        pending_request_at: "2030-01-01T10:06:00.000Z",
+        pull_requests_json: JSON.stringify([{ number: 7, url: "https://usuario:clavefalsa@example.invalid/pr/7", repository: "org/repo ghp_ABCDEFGHIJKLMNOPQRSTUVWX", state: "open" }]),
+      }),
+    );
+    assert.ok(!JSON.stringify(a).includes("abcdefghijklmnop"));
+    assert.ok(!JSON.stringify(a).includes("clavefalsa"));
+    assert.ok(!JSON.stringify(a).includes("ABCDEFGHIJKLMNOP"));
+    assert.equal(a.pullRequests[0].number, 7);
+    assert.equal(a.waitingOnUser?.for, "pablo", "un tipo desconocido sigue siendo de Pablo");
+  });
+
   it("con varias peticiones manda la más restrictiva: aprobación o secreto antes que pregunta", () => {
     assert.ok(waitRank("approval") < waitRank("user_input"));
     assert.ok(waitRank("secret_request") < waitRank("user_input_request"));

@@ -237,5 +237,12 @@ export function analyzeOrg(agents: Agent[], map: MapRead, scheduled: ScheduledTa
   }
 
   nodes.sort((x, y) => x.order - y.order);
-  return { map: { ok: map.ok, error: map.error, entries: map.entries.length }, nodes, warnings, scheduled, environments: [] };
+  // Los ámbitos salen del mapa (texto libre de general.md): también pasan por el enmascarado.
+  return {
+    map: { ok: map.ok, error: maskSecrets(map.error), entries: map.entries.length },
+    nodes: nodes.map((n) => ({ ...n, scope: maskSecrets(n.scope) })),
+    warnings: warnings.map((w) => ({ ...w, scope: maskSecrets(w.scope), text: maskSecrets(w.text) })),
+    scheduled,
+    environments: [],
+  };
 }

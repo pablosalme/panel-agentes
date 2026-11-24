@@ -106,17 +106,17 @@ export class Notifier {
               threadIds: fresh.map((a) => a.id),
               title: "Panel de agentes",
               subtitle: `${fresh.length} cosas nuevas te esperan`,
-              message: clip(fresh.map((a) => `«${a.title}»`).join(", "), 200),
+              message: clip(maskSecrets(fresh.map((a) => `«${a.title}»`).join(", ")), 200),
             },
           ]
         : fresh.map((a) => ({
             keys: [keyOf(a)],
             threadIds: [a.id],
             title: "Panel de agentes",
-            subtitle: clip(a.projectTitle, 60),
-            message: clip(`«${a.title}» te espera: ${a.waitingOnUser?.kind ?? "petición"}`, 200),
+            subtitle: clip(maskSecrets(a.projectTitle), 60),
+            message: clip(maskSecrets(`«${a.title}» te espera: ${a.waitingOnUser?.kind ?? "petición"}`), 200),
           }));
-    // Todo lo que sale hacia macOS pasa otra vez por el enmascarado y sin caracteres de control.
+    // Todo lo que sale hacia macOS va enmascarado (antes de recortar) y sin caracteres de control.
     const safe = notices.map((n) => ({ ...n, title: cleanText(maskSecrets(n.title)), subtitle: cleanText(maskSecrets(n.subtitle)), message: cleanText(maskSecrets(n.message)) }));
     if (this.send) for (const n of safe) this.send(n);
     return safe;

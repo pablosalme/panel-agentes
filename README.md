@@ -50,7 +50,7 @@ Tres vistas (iconos arriba a la derecha): mapa, kanban y Hoy.
   - **Avisos de configuración** (plegables): orquestador del mapa que no existe o está archivado, título «Orquestador · X» fuera del mapa o con otro ámbito, ámbito repetido, orquestador sin fichero de estado e hijos cuyo padre ya no existe. Clic en un aviso abre ese thread.
   - **Una ficha por orquestador**, en el orden del mapa: ámbito (`marca/` atenuado + `web`), proyecto, modelo, tarea programada si tiene, y el resumen de sus hijos con barra de colores y texto («1 en curso · 1 hecho», como lo escriben los orquestadores) más los archivados contados aparte. Debajo, sus hijos vivos con los subagentes anidados (4 y «Ver más»). Franja verde si algo de la familia trabaja, ámbar con campana si algo te espera, atenuada con «parado 4 d» si lleva más de 48 h quieta, un icono si tiene avisos y un pin si está fijado en T3 (dato neutro: desfijar un orquestador es una decisión, no un aviso).
   - **Sin orquestador**: threads de nivel superior que no cuelgan de ninguno.
-  - **Entornos enlazados** (solo si hay alguno): etiqueta, permisos, estado (enlazado, con error, caducado, aislado o sin contacto reciente), último contacto, caducidad y último error. Sus threads no se ven (ver «Entornos enlazados»).
+  - **Entornos enlazados** (solo si hay alguno): etiqueta, permisos, estado (enlazado, con error, caducado, aislado o sin contacto reciente), último contacto, caducidad y la categoría del último error. Sus threads no se ven (ver «Entornos enlazados»).
   - Los archivados no se ven, pero se cuentan en cada ficha y al pie («307 archivados ocultos · mostrar»).
 - **Hoy** (icono de calendario): la cronología del día desde las 00:00, de lo más nuevo a lo más viejo. Qué arrancó (threads creados hoy), qué terminó (el último run completado de cada thread, con su duración; «terminó un turno» si es de nivel superior), qué falló (cada run fallido, con el error enmascarado) y qué esperó a Pablo o a su orquestador (cada petición, con lo que tardó en resolverse o «sigue pendiente»). Arriba, los totales del día como filtros (se pueden sumar) y los tokens de hoy. Respeta los filtros de proyecto, proveedor, tipo y búsqueda; clic en un suceso abre el detalle. Se refresca con cada cambio (como mucho cada 3 s) y cada minuto.
 - **Contadores** grandes por estado arriba: En cola, Trabajando (incluye a quien espera a sus hijos), Esperándote, En pausa, Hecho y Error. Esperándote cuenta solo lo que te espera **a ti** y late si hay algo; al lado, en pequeño, «+N» son los hijos que **esperan a su orquestador** (ver «Qué te espera»). En escritorio y tableta, clic en uno para ver solo esa columna (se pueden sumar varios); en el kanban en móvil son las pestañas.
@@ -121,7 +121,7 @@ No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen
 
 T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_environment_links`: etiqueta, permisos, fechas, último contacto, último error y si está aislado). Ningún thread local lleva otro `environmentId` y no hay copia de los threads remotos: viven en la BD de ese entorno. Investigado el 2026-11-24 (la tabla estaba vacía: no había entornos enlazados).
 
-- El panel lista los enlaces en el mapa y su número en Ajustes, sin leer nunca `secret_name` ni `urls_json` (nombre del secreto y direcciones, que pueden ser IPs internas).
+- El panel lista los enlaces en el mapa y su número en Ajustes, sin leer nunca `secret_name` ni `urls_json` (nombre del secreto y direcciones, que pueden ser IPs internas). Del `last_error` solo manda la categoría, porque su texto puede llevar la dirección del entorno.
 - No hay filtro por entorno porque todos los threads que ve son de este Mac.
 - **No implementado**: ver los threads remotos exigiría conectarse al servidor de T3 del otro entorno con el secreto del enlace (o por SSH a su `statev2.sqlite`). Opciones si algún día hace falta: (a) correr otra copia de este panel en la VPS, solo en `127.0.0.1` de allí, y abrirla con un túnel SSH (`ssh -L 4518:127.0.0.1:4517 vps`), sin credenciales nuevas en este Mac; (b) que este panel lea por SSH la BD remota en solo lectura, que exige guardar una clave y queda descartado por seguridad.
 
@@ -137,7 +137,15 @@ T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_e
 - Servidor solo en `127.0.0.1`; rechaza cabeceras `Host` ajenas (421, protección contra DNS rebinding) y cualquier método que no sea GET/HEAD (405). Una ruta mal formada (`/%`, `//`) recibe un 400 y el proceso sigue; un fallo al recalcular se registra en el log y se reintenta.
 - Sin CDNs ni recursos externos: CSP `default-src 'self'`. No envía nada fuera.
 - Todo el texto se pinta con `textContent` (sin HTML del servidor).
-- Antes de salir del servidor (al navegador, a `/api/*` o a una notificación), títulos, proyectos, actividad, cronología, errores, pistas de bucle, entornos y el informe del esquema pasan por un enmascarado de secretos (`sk-…`, `ghp_…`, `github_pat_…`, `Bearer …`, JWT, claves AWS/Google/Slack/Stripe, `password=…`, URLs con credenciales, claves PEM).
+- Antes de salir del servidor (al navegador, a `/api/*` o a una notificación), títulos, proyectos, actividad, cronología, errores, pistas de bucle, tipos de petición, PRs, ámbitos del mapa, entornos y el informe del esquema pasan por un enmascarado de secretos (`src/data/mask.ts`):
+  - claves con prefijo (`sk-…`, `ghp_…`, `github_pat_…`, `glpat-…`, `xai-…`, `hf_…`, `npm_…`, AWS, Google, Slack, Stripe, Resend), JWT y claves PEM;
+  - cabeceras `Authorization` (`Bearer`, y `Basic`/`Token` si lo que sigue tiene forma de credencial), en cualquier capitalización, y cookies (`Cookie:`, `Set-Cookie:`, `--cookie`);
+  - URLs con credenciales, `curl -u usuario:clave`, `--password VALOR`, `--token=VALOR`, `mysql -pVALOR` y `sshpass -p VALOR`;
+  - asignaciones `password=…`, `api_key: "…"` (también entre comillas y con espacios) cuyo valor tiene forma de secreto: números (`"max_tokens": 200000`), booleanos y referencias (`${VAR}`, `process.env.X`) no se tocan;
+  - direcciones internas: IPs privadas (10/8, 172.16/12, 192.168/16), hosts `*.local`, `*.internal` y `localhost` o `127.0.0.1` con puerto.
+- El texto se enmascara entero y se recorta después (de la BD se leen 2000 caracteres más de los que se enseñan); si aun así llega cortado, las reglas aceptan el fin del texto como final del secreto.
+- De un entorno enlazado con error solo sale la categoría (tiempo de espera agotado, conexión rechazada o inalcanzable, autenticación rechazada, error desconocido): el texto de T3 puede llevar la IP, el host o la URL.
+- Los enlaces de PR solo se ponen si son `http:` o `https:`.
 - El proyecto no guarda datos de T3: no hay caché en disco y los tests usan datos inventados.
 
 ## Límites conocidos
@@ -147,7 +155,8 @@ T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_e
 - Solo ve los agentes de este Mac: de los entornos enlazados enseña el enlace, no sus threads.
 - Las notificaciones de macOS salen a nombre de «Editor de Scripts» (las manda `osascript`); si no aparecen, hay que permitirlas en Ajustes del Sistema → Notificaciones. Al reiniciar el servicio solo avisa de lo que lleva menos de 2 minutos esperando.
 - Una pestaña oculta sigue recibiendo datos, pero las animaciones solo se ven con la pestaña visible.
-- El texto de «qué está haciendo» y de la cronología se recorta (400–600 caracteres) para no mover conversaciones enteras.
+- El texto de «qué está haciendo» y de la cronología se recorta (400–600 caracteres) para no mover conversaciones enteras; se lee con 2000 de margen para enmascararlo antes de recortar.
+- El enmascarado es por patrones: un secreto sin forma reconocible (una contraseña suelta en una frase, sin `password=` delante) no se detecta.
 
 ## Estructura
 

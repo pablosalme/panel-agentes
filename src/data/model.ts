@@ -169,7 +169,12 @@ export function plainText(text: string): string {
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "");
 }
 
-/** Una línea legible: quita Markdown, colapsa espacios y recorta. */
+/** Recorta un texto (ya enmascarado) a `max` caracteres con «…», sin tocar el resto. */
+export function clipText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Una línea legible: quita Markdown, colapsa espacios y recorta. Enmascarar antes de llamarla. */
 export function oneLine(text: string | null | undefined, max = 140): string {
   if (!text) return "";
   const flat = plainText(text).replace(/\s+/g, " ").trim();
@@ -231,7 +236,8 @@ export function summarizeItem(item: ItemLike, max = 140): { icon: string; label:
     default:
       text = item.text || item.title || toolArgument(item.input);
   }
-  return { icon, label: maskSecrets(oneLine(label, 60)), text: maskSecrets(oneLine(text, max)) };
+  // Primero se enmascara el texto entero y luego se recorta (recortar antes podía partir un secreto).
+  return { icon, label: oneLine(maskSecrets(label), 60), text: oneLine(maskSecrets(text), max) };
 }
 
 export interface RawTimelineRow {
@@ -393,8 +399,8 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
   const pendingAt = fromRequest ? row.pending_request_at : row.waiting_card_at;
   const waitingOnUser = pendingKind
     ? {
-        kind: WAITING_LABEL[pendingKind] ?? maskSecrets(oneLine(pendingKind, 40)),
-        rawKind: pendingKind,
+        kind: WAITING_LABEL[pendingKind] ?? oneLine(maskSecrets(pendingKind), 40),
+        rawKind: maskSecrets(pendingKind).slice(0, 60),
         since: pendingAt ?? row.updated_at,
         requestId: (fromRequest ? row.pending_request_id : row.waiting_card_id) ?? null,
         // Provisional hasta classifyWaits, que conoce padres y orquestadores.
@@ -424,7 +430,14 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     });
     now = { icon: s.icon, text: s.text ? `${s.label}: ${s.text}` : s.label, status: row.last_item_status };
   }
-  const prs = parseJson<PullRequestRef[]>(row.pull_requests_json, []).filter((pr) => pr && pr.number != null);
+  const prs = parseJson<PullRequestRef[]>(row.pull_requests_json, [])
+    .filter((pr) => pr && pr.number != null)
+    .map((pr) => ({
+      number: Number(pr.number),
+      url: maskSecrets(String(pr.url ?? "")),
+      repository: maskSecrets(String(pr.repository ?? "")),
+      state: maskSecrets(pr.state ?? null),
+    }));
   return {
     id: row.thread_id,
     title: maskSecrets(row.title) || "(sin título)",
@@ -459,7 +472,7 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     worktreePath: row.worktree_path,
     runtimeMode: row.runtime_mode,
     pullRequests: prs,
-    lastError: maskSecrets(row.last_error_message),
+    lastError: row.last_error_message ? clipText(maskSecrets(row.last_error_message), 300) : null,
     orphan: false,
     activityStartedAt,
     // Lo completa source.ts con los runs, los turnos del proveedor y metrics.ts. Los subagentes

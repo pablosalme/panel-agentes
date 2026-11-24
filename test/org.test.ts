@@ -225,4 +225,13 @@ describe("analyzeOrg", () => {
     assert.equal(agents.find((a) => a.id === ID.general)?.pinned, false);
     assert.equal(agents.find((a) => a.id === ID.web)?.pinned, true);
   });
+
+  it("los ámbitos del mapa y los textos de los avisos pasan por el enmascarado", () => {
+    const agents = buildTree([agent(ID.web, "Orquestador · web")]);
+    const map = mapRead(`## Mapa\n\n| Ámbito | Thread |\n|---|---|\n| web token=abc123secreto | ${ID.web} |\n`);
+    const org = analyzeOrg(agents, map, []);
+    const json = JSON.stringify(org);
+    assert.ok(!json.includes("abc123secreto"), json);
+    assert.match(org.nodes[0].scope, /token=•••/);
+  });
 });

@@ -122,7 +122,7 @@ export function readSchemaInfo(db: DatabaseSync): SchemaInfo {
 export function readMigration(db: DatabaseSync): { id: number; name: string } | null {
   try {
     const row = db.prepare(`SELECT migration_id AS id, name FROM ${T.migrations} ORDER BY migration_id DESC LIMIT 1`).get() as { id: number; name: string } | undefined;
-    return row ? { id: Number(row.id), name: maskSecrets(String(row.name).slice(0, 80)) } : null;
+    return row ? { id: Number(row.id), name: maskSecrets(String(row.name)).slice(0, 80) } : null;
   } catch {
     return null;
   }
