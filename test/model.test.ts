@@ -5,7 +5,9 @@ import {
   buildTree,
   classifyWait,
   classifyWaits,
+  DEFAULT_ESCALATE_MIN,
   deriveStatus,
+  escalateMinFromEnv,
   familyOf,
   oneLine,
   pendingChildrenCount,
@@ -13,6 +15,7 @@ import {
   shortToolName,
   statusToColumn,
   summarizeItem,
+  waitRank,
 } from "../src/data/model.ts";
 import type { ThreadRow } from "../src/data/types.ts";
 
@@ -375,5 +378,64 @@ describe("¿A quién espera? (classifyWait)", () => {
     assert.equal(by.get("h2"), "pablo");
     assert.equal(by.get("mapa"), "pablo");
     assert.equal(agents.find((a) => a.id === "h1")?.column, "esperandote", "sigue en la columna de esperas");
+  });
+
+  it("escala a Pablo si el padre está archivado o le espera a él", () => {
+    assert.equal(classifyWait("user_input", hijo, false, { parent: { archived: true, waitingOnUser: null } }).for, "pablo");
+    assert.match(classifyWait("user_input", hijo, false, { parent: { archived: true, waitingOnUser: null } }).reason, /archivado/);
+    const parado = { archived: false, waitingOnUser: { kind: "aprobación", rawKind: "approval", since: "", requestId: null, for: "pablo" as const, reason: "" } };
+    assert.equal(classifyWait("user_input", hijo, false, { parent: parado }).for, "pablo");
+    const esperaOrq = { ...parado, waitingOnUser: { ...parado.waitingOnUser, for: "orquestador" as const } };
+    assert.equal(classifyWait("user_input", hijo, false, { parent: esperaOrq }).for, "orquestador", "si el padre espera a su propio orquestador, no");
+  });
+
+  it("escala a Pablo una pregunta sin contestar pasado el límite", () => {
+    const ctx = { parent: { archived: false, waitingOnUser: null }, escalateAfterMs: 10 * 60_000 };
+    assert.equal(classifyWait("user_input", hijo, false, { ...ctx, waitedMs: 9 * 60_000 }).for, "orquestador");
+    const tarde = classifyWait("user_input", hijo, false, { ...ctx, waitedMs: 10 * 60_000 });
+    assert.equal(tarde.for, "pablo");
+    assert.match(tarde.reason, /10 min/);
+  });
+
+  it("classifyWaits: padre archivado, padre que te espera, minutos y PANEL_ESCALATE_MIN", () => {
+    const now = Date.parse("2030-01-01T10:20:00.000Z");
+    const ask = (id: string, parent: string, at: string, extra: Partial<ThreadRow> = {}) =>
+      rowToAgent(row({ thread_id: id, parent_thread_id: parent, relationship: "subagent", creation_source: "mcp", pending_request_kind: "user_input", pending_request_id: `q-${id}`, pending_request_at: at, ...extra }), now);
+    const agents = buildTree([
+      rowToAgent(row({ thread_id: "orq", title: "Orquestador · x", pending_request_kind: "approval", pending_request_at: "2030-01-01T10:15:00.000Z" }), now),
+      rowToAgent(row({ thread_id: "orq2", title: "Orquestador · y" }), now),
+      rowToAgent(row({ thread_id: "arch", title: "Hijo archivado", archived_at: "2030-01-01T10:00:00.000Z", parent_thread_id: "orq2", relationship: "subagent", creation_source: "mcp" }), now),
+      ask("bajo-parado", "orq", "2030-01-01T10:18:00.000Z"),
+      ask("bajo-archivado", "arch", "2030-01-01T10:18:00.000Z"),
+      ask("reciente", "orq2", "2030-01-01T10:15:00.000Z"),
+      ask("vieja", "orq2", "2030-01-01T10:05:00.000Z"),
+    ]);
+    classifyWaits(agents, new Set(["orq", "orq2"]), { nowMs: now });
+    const by = new Map(agents.map((a) => [a.id, a.waitingOnUser?.for]));
+    assert.equal(by.get("bajo-parado"), "pablo", "su orquestador está parado esperando a Pablo");
+    assert.equal(by.get("bajo-archivado"), "pablo", "su padre está archivado");
+    assert.equal(by.get("reciente"), "orquestador", "5 min: sigue siendo de su orquestador");
+    assert.equal(by.get("vieja"), "pablo", "15 min sin contestar (límite por defecto: 10)");
+    classifyWaits(agents, new Set(["orq", "orq2"]), { nowMs: now, escalateMin: 20 });
+    assert.equal(agents.find((a) => a.id === "vieja")?.waitingOnUser?.for, "orquestador", "con PANEL_ESCALATE_MIN=20, todavía no");
+  });
+
+  it("PANEL_ESCALATE_MIN: entre 1 y 1440; si no, 10", () => {
+    assert.equal(escalateMinFromEnv({}), DEFAULT_ESCALATE_MIN);
+    assert.equal(escalateMinFromEnv({ PANEL_ESCALATE_MIN: "30" }), 30);
+    assert.equal(escalateMinFromEnv({ PANEL_ESCALATE_MIN: "0" }), 10);
+    assert.equal(escalateMinFromEnv({ PANEL_ESCALATE_MIN: "abc" }), 10);
+  });
+
+  it("con varias peticiones manda la más restrictiva: aprobación o secreto antes que pregunta", () => {
+    assert.ok(waitRank("approval") < waitRank("user_input"));
+    assert.ok(waitRank("secret_request") < waitRank("user_input_request"));
+    const both = rowToAgent(
+      row({ parent_thread_id: "orq", relationship: "subagent", creation_source: "mcp", pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:06:00.000Z", pending_request_id: "q1", waiting_card_type: "secret_request", waiting_card_at: "2030-01-01T10:01:00.000Z", waiting_card_id: "c1" }),
+    );
+    assert.equal(both.waitingOnUser?.rawKind, "secret_request");
+    assert.equal(both.waitingOnUser?.requestId, "c1");
+    const tie = rowToAgent(row({ pending_request_kind: "approval", pending_request_id: "q2", pending_request_at: "2030-01-01T10:06:00.000Z", waiting_card_type: "approval_request", waiting_card_id: "c2", waiting_card_at: "2030-01-01T10:07:00.000Z" }));
+    assert.equal(tie.waitingOnUser?.requestId, "q2", "a igualdad, la petición de T3");
   });
 });

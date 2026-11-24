@@ -86,6 +86,28 @@ describe("Notifier", () => {
     assert.equal(r.sent.length, 2, "pasado el minuto, sí");
   });
 
+  it("la segunda petición del mismo thread en menos de un minuto avisa al pasar el minuto", () => {
+    const r = recorder();
+    let now = NOW;
+    const n = new Notifier(r.send, () => now);
+    n.update([]);
+    n.update(world([agent("a", { kind: "approval", req: "r1" })]));
+    now += 20_000;
+    const second = world([agent("a", { kind: "approval", req: "r2" })]);
+    n.update(second);
+    assert.equal(r.sent.length, 1, "a los 20 s la frena el límite por thread");
+    now += 30_000;
+    n.update(second);
+    assert.equal(r.sent.length, 1, "a los 50 s, todavía no");
+    now += 15_000;
+    n.update(second);
+    assert.equal(r.sent.length, 2, "pasado el minuto, avisa de la que seguía pendiente");
+    assert.deepEqual(r.sent[1].keys, ["a|r2"]);
+    now += 120_000;
+    n.update(second);
+    assert.equal(r.sent.length, 2, "y no la repite");
+  });
+
   it("agrupa cuando llegan muchas a la vez", () => {
     const r = recorder();
     const n = new Notifier(r.send, () => NOW);

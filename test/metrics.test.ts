@@ -185,6 +185,29 @@ describe("hoy", () => {
     assert.equal(by.get(`${T}09:08:00.000Z`)?.waitFor, "pablo", "thread que ya no existe: por si acaso, Pablo");
   });
 
+  it("una pregunta de un hijo que tardó más del límite cuenta como que te esperó a ti", () => {
+    const t = buildToday(
+      {
+        since: `${T}00:00:00.000Z`,
+        starts: [],
+        runs: [],
+        waits: [
+          { id: "rapida", thread_id: "hijo", kind: "user_input", created_at: `${T}09:00:00.000Z`, resolved_at: `${T}09:09:00.000Z`, status: "resolved" },
+          { id: "lenta", thread_id: "hijo", kind: "user_input", created_at: `${T}10:00:00.000Z`, resolved_at: `${T}10:25:00.000Z`, status: "resolved" },
+        ],
+        tokens: null,
+        missing: [],
+      },
+      byId,
+      new Set(["orq"]),
+      new Date(`${T}12:00:00.000Z`),
+    );
+    const by = new Map(t.events.map((e) => [e.at, e.waitFor]));
+    assert.equal(by.get(`${T}09:00:00.000Z`), "orquestador");
+    assert.equal(by.get(`${T}10:00:00.000Z`), "pablo");
+    assert.deepEqual([t.counts.waitOrq, t.counts.waitPablo], [1, 1]);
+  });
+
   it("startOfToday es la medianoche local", () => {
     const now = new Date(2030, 2, 1, 15, 30);
     assert.equal(startOfToday(now), new Date(2030, 2, 1, 0, 0, 0, 0).toISOString());

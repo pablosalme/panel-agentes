@@ -14,7 +14,7 @@ import {
   type ToolCallRow,
   tokensFromRow,
 } from "./metrics.ts";
-import { buildTree, classifyWaits, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
+import { buildTree, classifyWaits, escalateMinFromEnv, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
 import { type EnvironmentRow, linkedEnvironment } from "./environments.ts";
 import {
@@ -72,6 +72,8 @@ export class T3Source {
   private schemaCheckedAt = 0;
   readonly agentesDir: string;
   readonly mapPath: string;
+  /** Minutos que una pregunta de un hijo puede esperar a su orquestador antes de pasar a Pablo. */
+  readonly escalateMin = escalateMinFromEnv();
   private mapCache: { key: string; read: MapRead } | null = null;
 
   constructor(userdataDir = process.env.T3_USERDATA ?? DEFAULT_USERDATA, agentesDir = process.env.PANEL_AGENTES_DIR ?? DEFAULT_AGENTES_DIR) {
@@ -308,7 +310,7 @@ export class T3Source {
       const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
       org.environments = ((this.stmts.environments?.all() ?? []) as unknown as EnvironmentRow[]).map((row) => linkedEnvironment(row, nowMs));
       const orchestratorIds = new Set(org.nodes.map((n) => n.threadId));
-      classifyWaits(agents, orchestratorIds);
+      classifyWaits(agents, orchestratorIds, { nowMs, escalateMin: this.escalateMin });
       this.addMetrics(agents);
       applyFamilyTokens(agents, orchestratorIds);
       this.lastError = null;
@@ -377,6 +379,7 @@ export class T3Source {
         agents,
         orchestratorIds,
         now,
+        this.escalateMin,
       );
     } catch (error) {
       return this.fail(error);

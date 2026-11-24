@@ -69,7 +69,7 @@ export class Panel {
     this.source = opts.source;
     this.publicDir = opts.publicDir.endsWith(sep) ? opts.publicDir : opts.publicDir + sep;
     this.notifier = opts.notifier;
-    this.panelInfo = { notify: opts.notifyConfig };
+    this.panelInfo = { notify: opts.notifyConfig, escalateMin: opts.source.escalateMin };
     this.log = opts.log;
     this.current = this.source.snapshot();
     this.serialized = new Map(this.current.agents.map((a) => [a.id, JSON.stringify(a)]));
@@ -335,6 +335,7 @@ export class Panel {
           orquestador: current.agents.filter((a) => a.waitingOnUser?.for === "orquestador" && !a.archived).length,
         },
         notifications: this.panelInfo.notify,
+        escalateMin: this.panelInfo.escalateMin,
         clients: this.clients.size,
         uptimeSec: Math.round(process.uptime()),
       });

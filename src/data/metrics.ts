@@ -6,7 +6,7 @@
  * stuckMs) en public/app.js; si cambian aquí, cambiarlas allí.
  */
 import { maskSecrets } from "./mask.ts";
-import { classifyWait, LIVE_STATUSES, oneLine, shortToolName } from "./model.ts";
+import { classifyWait, DEFAULT_ESCALATE_MIN, LIVE_STATUSES, oneLine, shortToolName } from "./model.ts";
 import type { Agent, AgentMetrics, LoopSignal, T3Status, Today, TodayEvent, TokenTotals } from "./types.ts";
 
 // ---------- tokens ----------
@@ -242,7 +242,7 @@ const TODAY_MAX = 600;
  * Cronología del día: qué arrancó (threads creados), qué terminó (último run completado de cada
  * thread), qué falló (cada run fallido) y qué esperó a Pablo o a su orquestador (cada petición).
  */
-export function buildToday(input: TodayInput, agents: Map<string, Agent>, orchestratorIds: Set<string>, now = new Date()): Today {
+export function buildToday(input: TodayInput, agents: Map<string, Agent>, orchestratorIds: Set<string>, now = new Date(), escalateMin = DEFAULT_ESCALATE_MIN): Today {
   const events: TodayEvent[] = [];
   for (const s of input.starts) events.push({ at: s.created_at, kind: "start", threadId: s.thread_id, detail: null });
 
@@ -263,8 +263,16 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
 
   for (const w of input.waits) {
     const agent = agents.get(w.thread_id);
-    const audience = agent ? classifyWait(w.kind, agent, orchestratorIds.has(agent.id)).for : "pablo";
     const resolved = w.resolved_at && Number.isFinite(ms(w.resolved_at)) ? w.resolved_at : null;
+    // La que sigue pendiente se clasifica como en el kanban; las demás, por su tipo y por lo que
+    // tardaron (una pregunta que esperó más del límite pasó a Pablo).
+    const live = agent?.waitingOnUser && agent.waitingOnUser.requestId === w.id ? agent.waitingOnUser.for : null;
+    const waitedMs = (resolved ? ms(resolved) : now.getTime()) - ms(w.created_at);
+    const audience =
+      live ??
+      (agent
+        ? classifyWait(w.kind, agent, orchestratorIds.has(agent.id), { waitedMs: Number.isFinite(waitedMs) ? waitedMs : undefined, escalateAfterMs: escalateMin * 60_000 }).for
+        : "pablo");
     events.push({
       at: w.created_at,
       kind: "wait",

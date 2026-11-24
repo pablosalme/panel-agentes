@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 export const DEFAULT_LABEL = "com.pablosalme.panel-agentes";
 
 /** Variables que, si están puestas al instalar, se copian al servicio. */
-export const PASS_ENV = ["PANEL_PORT", "PANEL_NOTIFY", "T3_DB", "T3_USERDATA", "PANEL_AGENTES_DIR"] as const;
+export const PASS_ENV = ["PANEL_PORT", "PANEL_NOTIFY", "PANEL_ESCALATE_MIN", "T3_DB", "T3_USERDATA", "PANEL_AGENTES_DIR"] as const;
 
 export interface PlistOptions {
   label: string;

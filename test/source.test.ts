@@ -182,6 +182,23 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.deepEqual(today.missing, []);
   });
 
+  it("con varias peticiones pendientes elige la más restrictiva aunque sea más vieja", () => {
+    const req = writer.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, 'hijo-1', 'n', NULL, ?, 'pending', ?, NULL, '{}')");
+    req.run("q-aprob", "command", "2030-05-01T09:00:30.000Z");
+    req.run("q-preg", "user_input", "2030-05-01T09:04:00.000Z");
+    try {
+      const source = new T3Source(dir);
+      const snap = source.snapshot();
+      source.close();
+      const h1 = snap.agents.find((a) => a.id === "hijo-1");
+      assert.equal(h1?.waitingOnUser?.rawKind, "command");
+      assert.equal(h1?.waitingOnUser?.requestId, "q-aprob");
+      assert.equal(h1?.waitingOnUser?.for, "pablo");
+    } finally {
+      writer.exec("DELETE FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id IN ('q-aprob', 'q-preg')");
+    }
+  });
+
   it("es de solo lectura: no puede escribir", () => {
     const source = new T3Source(dir);
     source.snapshot();

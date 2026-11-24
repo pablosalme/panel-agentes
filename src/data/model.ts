@@ -297,45 +297,99 @@ const ONLY_PABLO: Record<string, string> = {
 /** Preguntas que puede contestar el orquestador de un hijo (t3_pending_request). */
 const QUESTIONS = new Set(["user_input", "user_input_request"]);
 
+/** Minutos que una pregunta puede esperar a su orquestador antes de pasar a Pablo (PANEL_ESCALATE_MIN). */
+export const DEFAULT_ESCALATE_MIN = 10;
+
+/** Minutos para escalar según PANEL_ESCALATE_MIN (de 1 a 1440; si no, el valor por defecto). */
+export function escalateMinFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.PANEL_ESCALATE_MIN);
+  return Number.isFinite(raw) && raw >= 1 && raw <= 1440 ? Math.round(raw) : DEFAULT_ESCALATE_MIN;
+}
+
+/** Orden de restricción de una petición: 0 = solo Pablo (o desconocida), 1 = pregunta. */
+export function waitRank(rawKind: string): number {
+  return QUESTIONS.has(rawKind) ? 1 : 0;
+}
+
+export interface WaitContext {
+  /** Padre del agente (ya enlazado por buildTree), con su espera ya clasificada. */
+  parent?: Pick<Agent, "archived" | "waitingOnUser"> | null;
+  /** Cuánto lleva (o llevó) sin resolverse la petición (ms). */
+  waitedMs?: number;
+  /** A partir de cuánto pasa a Pablo una pregunta sin contestar (ms). */
+  escalateAfterMs?: number;
+}
+
 /**
  * ¿A quién espera una petición pendiente?
  * - A Pablo: aprobaciones de herramientas, secretos y enlaces (las haga quien las haga), y cualquier
  *   petición de un orquestador o de un thread de nivel superior (o de un hijo cuyo padre ya no existe).
- * - A su orquestador: las preguntas de un hijo, que su padre puede contestar sin molestar a Pablo.
+ * - A su orquestador: las preguntas de un hijo, que su padre puede contestar sin molestar a Pablo,
+ *   salvo que el padre esté archivado o parado esperando a Pablo, o que la pregunta lleve más de
+ *   `escalateAfterMs` sin contestar: entonces pasa a Pablo.
  * Un tipo desconocido se trata como de Pablo: mejor avisar de más que de menos.
  */
 export function classifyWait(
   rawKind: string,
   agent: Pick<Agent, "kind" | "parentId" | "orphan">,
   isOrchestrator: boolean,
+  ctx: WaitContext = {},
 ): { for: WaitAudience; reason: string } {
   const only = ONLY_PABLO[rawKind];
   if (only) return { for: "pablo", reason: only };
   if (isOrchestrator || agent.kind === "orquestador") return { for: "pablo", reason: "es un orquestador: le contestas tú" };
   if (!agent.parentId) return { for: "pablo", reason: agent.orphan ? "su padre ya no existe: le contestas tú" : "thread de nivel superior: le contestas tú" };
-  if (QUESTIONS.has(rawKind)) return { for: "orquestador", reason: "pregunta de un hijo: la puede contestar su orquestador" };
-  return { for: "pablo", reason: "petición de un tipo desconocido: por si acaso, te avisa a ti" };
+  if (!QUESTIONS.has(rawKind)) return { for: "pablo", reason: "petición de un tipo desconocido: por si acaso, te avisa a ti" };
+  if (ctx.parent?.archived) return { for: "pablo", reason: "su padre está archivado: le contestas tú" };
+  if (ctx.parent?.waitingOnUser?.for === "pablo") return { for: "pablo", reason: "su padre está parado esperándote: le contestas tú" };
+  const limit = ctx.escalateAfterMs;
+  if (limit !== undefined && ctx.waitedMs !== undefined && ctx.waitedMs >= limit) {
+    return { for: "pablo", reason: `pregunta de un hijo sin contestar en ${Math.round(limit / 60_000)} min: pasa a ti` };
+  }
+  return { for: "orquestador", reason: "pregunta de un hijo: la puede contestar su orquestador" };
 }
 
 /**
  * Clasifica las esperas de todos los agentes (después de buildTree, que fija padres y huérfanos).
  * `orchestratorIds`: threads que el mapa o el título marcan como orquestador, General o Supervisor.
+ * Los padres se clasifican antes que sus hijos (un hijo escala si su padre te espera a ti).
  */
-export function classifyWaits(agents: Agent[], orchestratorIds: Set<string>): Agent[] {
-  for (const a of agents) {
-    if (!a.waitingOnUser) continue;
-    const c = classifyWait(a.waitingOnUser.rawKind, a, orchestratorIds.has(a.id));
+export function classifyWaits(
+  agents: Agent[],
+  orchestratorIds: Set<string>,
+  opts: { nowMs?: number; escalateMin?: number } = {},
+): Agent[] {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const nowMs = opts.nowMs ?? Date.now();
+  const escalateAfterMs = (opts.escalateMin ?? DEFAULT_ESCALATE_MIN) * 60_000;
+  const done = new Set<string>();
+  const visit = (a: Agent, depth: number): void => {
+    if (done.has(a.id)) return;
+    done.add(a.id);
+    const parent = a.parentId ? byId.get(a.parentId) : undefined;
+    if (parent && depth < 64) visit(parent, depth + 1);
+    if (!a.waitingOnUser) return;
+    const since = Date.parse(a.waitingOnUser.since);
+    const c = classifyWait(a.waitingOnUser.rawKind, a, orchestratorIds.has(a.id), {
+      parent: parent ?? null,
+      waitedMs: Number.isFinite(since) ? nowMs - since : undefined,
+      escalateAfterMs,
+    });
     a.waitingOnUser.for = c.for;
     a.waitingOnUser.reason = c.reason;
-  }
+  };
+  for (const a of agents) visit(a, 0);
   return agents;
 }
 
 /** Convierte una fila de la BD en un agente del panel (sin relaciones). */
 export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
   const status = deriveStatus(row);
-  const fromRequest = row.pending_request_kind !== null;
-  const pendingKind = row.pending_request_kind ?? row.waiting_card_type;
+  // Petición de T3 o tarjeta de espera: manda la más restrictiva (a igualdad, la petición).
+  const requestKind = row.pending_request_kind ?? null;
+  const cardKind = row.waiting_card_type ?? null;
+  const fromRequest = requestKind !== null && (cardKind === null || waitRank(requestKind) <= waitRank(cardKind));
+  const pendingKind = fromRequest ? requestKind : cardKind;
   const pendingAt = fromRequest ? row.pending_request_at : row.waiting_card_at;
   const waitingOnUser = pendingKind
     ? {

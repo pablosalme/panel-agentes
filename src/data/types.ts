@@ -323,6 +323,8 @@ export interface Org {
 /** Ajustes del servidor que el navegador enseña (no se cambian desde el navegador). */
 export interface PanelInfo {
   notify: { enabled: boolean; reason: string };
+  /** Minutos tras los que una pregunta de un hijo sin contestar pasa a Pablo (PANEL_ESCALATE_MIN). */
+  escalateMin: number;
 }
 
 export interface Snapshot {

@@ -79,16 +79,22 @@ export class Notifier {
     for (const key of this.seen) if (!keys.has(key)) this.seen.delete(key);
 
     let fresh = pending.filter((a) => !this.seen.has(keyOf(a)));
-    for (const a of fresh) this.seen.add(keyOf(a));
     if (!this.primed) {
+      // Al arrancar, lo que ya esperaba de antes se da por visto sin avisar.
       this.primed = true;
       fresh = fresh.filter((a) => {
         const since = Date.parse(a.waitingOnUser?.since ?? "");
-        return Number.isFinite(since) && now - since <= FRESH_ON_START_MS;
+        const recent = Number.isFinite(since) && now - since <= FRESH_ON_START_MS;
+        if (!recent) this.seen.add(keyOf(a));
+        return recent;
       });
     }
+    // Lo que frena el límite por thread no se marca como visto: avisa cuando pase el minuto.
     fresh = fresh.filter((a) => now - (this.lastByThread.get(a.id) ?? Number.NEGATIVE_INFINITY) >= SAME_THREAD_MS);
-    for (const a of fresh) this.lastByThread.set(a.id, now);
+    for (const a of fresh) {
+      this.seen.add(keyOf(a));
+      this.lastByThread.set(a.id, now);
+    }
     for (const [id, at] of this.lastByThread) if (now - at > 10 * SAME_THREAD_MS) this.lastByThread.delete(id);
     if (!fresh.length) return [];
 

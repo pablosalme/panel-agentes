@@ -25,7 +25,7 @@ npm run service:uninstall    # lo descarga y manda el plist a la Papelera
 - Ejecuta `src/server.ts` del repo con la ruta absoluta del primer `node` del PATH al instalar (por ejemplo `/opt/homebrew/bin/node`, que sobrevive a las actualizaciones de Homebrew). Si cambias de Node o mueves el repo, vuelve a instalar.
 - Log: `~/Library/Logs/panel-agentes/panel.log` (arranque, cambios en el esquema de T3, notificaciones y errores). No rota: es poco, pero se puede vaciar a mano.
 - Tras cambiar el código (o un `git pull`), reinícialo: `launchctl kickstart -k gui/$(id -u)/com.pablosalme.panel-agentes`.
-- Variables al instalar: `PANEL_NOTIFY=0`, `PANEL_PORT`, `T3_DB`, `T3_USERDATA` y `PANEL_AGENTES_DIR` puestas al ejecutar `service:install` se copian al plist (por ejemplo `PANEL_NOTIFY=0 npm run service:install`).
+- Variables al instalar: `PANEL_NOTIFY=0`, `PANEL_ESCALATE_MIN`, `PANEL_PORT`, `T3_DB`, `T3_USERDATA` y `PANEL_AGENTES_DIR` puestas al ejecutar `service:install` se copian al plist (por ejemplo `PANEL_NOTIFY=0 npm run service:install`).
 - `service:install` se niega si el puerto lo ocupa otro proceso; si el servicio ya estaba cargado, lo reinstala.
 - Diagnóstico a mano: `launchctl print gui/$(id -u)/com.pablosalme.panel-agentes`.
 
@@ -70,6 +70,8 @@ Cada petición pendiente de T3 (pregunta, aprobación, secreto o enlace) se clas
 
 - **Te espera a ti**: aprobaciones de herramientas (comandos, cambios de ficheros), secretos y enlaces, las pida quien las pida; y cualquier petición de un orquestador (por título o por el mapa), de un thread de nivel superior o de un hijo cuyo padre ya no existe. Un tipo de petición desconocido también cuenta como tuyo, por si acaso.
 - **Espera a su orquestador**: las preguntas de un hijo (delegado o subagente) cuyo padre existe; las contesta el orquestador con `t3_pending_request` sin pasar por ti. Si el padre no es un orquestador, el panel dice «Espera a su padre».
+- **Escalado**: una pregunta de un hijo pasa a **Te espera a ti** (y te notifica) si su padre está archivado, si su padre está parado esperándote a ti o si lleva más de 10 minutos sin contestar. Los minutos se cambian con `PANEL_ESCALATE_MIN` (de 1 a 1440; también al instalar el servicio: `PANEL_ESCALATE_MIN=20 npm run service:install`) y salen en `/api/health`. En «Hoy», una pregunta que tardó más que eso cuenta como que te esperó a ti.
+- **Varias peticiones a la vez** en un mismo thread: manda la más restrictiva (aprobación, secreto, enlace o tipo desconocido antes que una pregunta) y, dentro de eso, la más reciente.
 
 Las dos salen en la columna Esperándote, pero se distinguen: campana ámbar y fondo ámbar si es tuya; borde discontinuo y campana gris si es de su orquestador. En el detalle se explica el motivo («aprobación de herramienta: solo la puedes dar tú», «pregunta de un hijo: la puede contestar su orquestador»). En el mapa, la campana ámbar cuenta lo tuyo y la discontinua lo que espera al orquestador. El título de la pestaña («(2) Panel de agentes») cuenta solo lo tuyo.
 
@@ -78,7 +80,7 @@ Las dos salen en la columna Esperándote, pero se distinguen: campana ámbar y f
 Cuando aparece algo nuevo que te espera a ti, el servidor manda una notificación de macOS («Panel de agentes» · proyecto · «Título» te espera: pregunta).
 
 - Se mandan desde el servidor con `osascript` (`execFile` con el texto como argumentos de `on run argv`: nada se interpola en AppleScript ni en un shell). Se eligió el servidor y no la Notification API del navegador porque el panel corre como servicio de launchd: avisa aunque no tengas ninguna pestaña abierta, y al haber un solo emisor no se duplican con varias pestañas.
-- No se repiten: una vez por petición (id de la petición de T3) y, como mucho, una por thread y minuto. Más de 3 a la vez se agrupan en una. Las preguntas de hijos a su orquestador no avisan.
+- No se repiten: una vez por petición (id de la petición de T3) y, como mucho, una por thread y minuto; la que frena ese límite avisa en cuanto pasa el minuto si sigue pendiente. Más de 3 a la vez se agrupan en una. Las preguntas de hijos a su orquestador no avisan hasta que escalan a ti.
 - El texto pasa por el enmascarado de secretos, sin caracteres de control, y solo lleva título del thread, proyecto y tipo de petición (nunca el contenido de la pregunta).
 - Se desactivan con `PANEL_NOTIFY=0` (`PANEL_NOTIFY=0 npm start`, o `PANEL_NOTIFY=0 npm run service:install` para el servicio). Ajustes dice si están activadas; no hay interruptor en el navegador porque el servidor solo acepta GET y no guarda estado. Cada aviso queda en el log.
 

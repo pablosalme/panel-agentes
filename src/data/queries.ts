@@ -25,6 +25,13 @@ const itemText = (alias: string, max: number) => `substr(COALESCE(json_extract($
 
 const WAIT_CARDS = "('secret_request','link_request','user_input_request','approval_request')";
 
+/**
+ * Con varias peticiones pendientes manda la más restrictiva: aprobaciones, secretos, enlaces y
+ * tipos desconocidos (solo los resuelve Pablo) antes que las preguntas (las puede contestar el
+ * orquestador). Dentro de cada grupo, la más reciente.
+ */
+const QUESTION_LAST = (kind: string) => `CASE WHEN ${kind} IN ('user_input', 'user_input_request') THEN 1 ELSE 0 END`;
+
 export function threadsSql(s: SchemaView): string {
   const tcol = (c: string) => (s.hasColumn(T.threads, c) ? `t.${c}` : "NULL");
   const estado = s.has("estado");
@@ -86,17 +93,17 @@ export function threadsSql(s: SchemaView): string {
       `(
     SELECT req.kind FROM ${T.requests} req
     WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
-    ORDER BY req.created_at DESC LIMIT 1
+    ORDER BY ${QUESTION_LAST("req.kind")}, req.created_at DESC LIMIT 1
   ) AS pending_request_kind`,
       `(
     SELECT req.created_at FROM ${T.requests} req
     WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
-    ORDER BY req.created_at DESC LIMIT 1
+    ORDER BY ${QUESTION_LAST("req.kind")}, req.created_at DESC LIMIT 1
   ) AS pending_request_at`,
       `(
     SELECT req.runtime_request_id FROM ${T.requests} req
     WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
-    ORDER BY req.created_at DESC LIMIT 1
+    ORDER BY ${QUESTION_LAST("req.kind")}, req.created_at DESC LIMIT 1
   ) AS pending_request_id`,
     );
   } else {
@@ -109,21 +116,21 @@ export function threadsSql(s: SchemaView): string {
     WHERE card.thread_id = t.thread_id
       AND card.status IN ('pending','waiting')
       AND card.type IN ${WAIT_CARDS}
-    ORDER BY card.updated_at DESC LIMIT 1
+    ORDER BY ${QUESTION_LAST("card.type")}, card.updated_at DESC LIMIT 1
   ) AS waiting_card_type`,
       `(
     SELECT card.updated_at FROM ${T.items} card
     WHERE card.thread_id = t.thread_id
       AND card.status IN ('pending','waiting')
       AND card.type IN ${WAIT_CARDS}
-    ORDER BY card.updated_at DESC LIMIT 1
+    ORDER BY ${QUESTION_LAST("card.type")}, card.updated_at DESC LIMIT 1
   ) AS waiting_card_at`,
       `(
     SELECT card.turn_item_id FROM ${T.items} card
     WHERE card.thread_id = t.thread_id
       AND card.status IN ('pending','waiting')
       AND card.type IN ${WAIT_CARDS}
-    ORDER BY card.updated_at DESC LIMIT 1
+    ORDER BY ${QUESTION_LAST("card.type")}, card.updated_at DESC LIMIT 1
   ) AS waiting_card_id`,
       `(
     SELECT COUNT(*) FROM ${T.items} bg
