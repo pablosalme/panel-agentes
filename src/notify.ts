@@ -30,8 +30,14 @@ const SAME_THREAD_MS = 60_000;
 /** Con más avisos a la vez que esto, se agrupan en uno. */
 const GROUP_OVER = 3;
 
+/** Quita los caracteres de control (un byte nulo hace lanzar a execFile) y colapsa espacios. */
+export function cleanText(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: se buscan justo los caracteres de control.
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function clip(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = cleanText(text);
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
@@ -104,21 +110,29 @@ export class Notifier {
             subtitle: clip(a.projectTitle, 60),
             message: clip(`«${a.title}» te espera: ${a.waitingOnUser?.kind ?? "petición"}`, 200),
           }));
-    // Todo lo que sale hacia macOS pasa otra vez por el enmascarado.
-    const safe = notices.map((n) => ({ ...n, title: maskSecrets(n.title), subtitle: maskSecrets(n.subtitle), message: maskSecrets(n.message) }));
+    // Todo lo que sale hacia macOS pasa otra vez por el enmascarado y sin caracteres de control.
+    const safe = notices.map((n) => ({ ...n, title: cleanText(maskSecrets(n.title)), subtitle: cleanText(maskSecrets(n.subtitle)), message: cleanText(maskSecrets(n.message)) }));
     if (this.send) for (const n of safe) this.send(n);
     return safe;
   }
 }
 
+/** Firma de execFile que usa el emisor (inyectable en los tests para no mandar notificaciones de verdad). */
+export type ExecFileFn = (file: string, args: string[], options: { timeout: number }, callback: (error: Error | null) => void) => unknown;
+
 /** Envía la notificación con osascript. El texto va como argv: nada se interpola en AppleScript. */
-export function osascriptSender(onError: (message: string) => void): Sender {
+export function osascriptSender(onError: (message: string) => void, exec: ExecFileFn = execFile): Sender {
   const script = ["on run argv", "display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv)", "end run"];
   return (n) => {
-    const args = [...script.flatMap((line) => ["-e", line]), n.message, n.title, n.subtitle];
-    execFile("/usr/bin/osascript", args, { timeout: 10_000 }, (error) => {
-      if (error) onError(`No se pudo mandar la notificación: ${error.message}`);
-    });
+    const args = [...script.flatMap((line) => ["-e", line]), cleanText(n.message), cleanText(n.title), cleanText(n.subtitle)];
+    try {
+      exec("/usr/bin/osascript", args, { timeout: 10_000 }, (error) => {
+        if (error) onError(`No se pudo mandar la notificación: ${error.message}`);
+      });
+    } catch (error) {
+      // execFile lanza en síncrono con argumentos no válidos: se registra y el servidor sigue.
+      onError(`No se pudo mandar la notificación: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 }
 

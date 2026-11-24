@@ -79,7 +79,7 @@ Cuando aparece algo nuevo que te espera a ti, el servidor manda una notificació
 
 - Se mandan desde el servidor con `osascript` (`execFile` con el texto como argumentos de `on run argv`: nada se interpola en AppleScript ni en un shell). Se eligió el servidor y no la Notification API del navegador porque el panel corre como servicio de launchd: avisa aunque no tengas ninguna pestaña abierta, y al haber un solo emisor no se duplican con varias pestañas.
 - No se repiten: una vez por petición (id de la petición de T3) y, como mucho, una por thread y minuto. Más de 3 a la vez se agrupan en una. Las preguntas de hijos a su orquestador no avisan.
-- El texto pasa por el enmascarado de secretos y solo lleva título del thread, proyecto y tipo de petición (nunca el contenido de la pregunta).
+- El texto pasa por el enmascarado de secretos, sin caracteres de control, y solo lleva título del thread, proyecto y tipo de petición (nunca el contenido de la pregunta).
 - Se desactivan con `PANEL_NOTIFY=0` (`PANEL_NOTIFY=0 npm start`, o `PANEL_NOTIFY=0 npm run service:install` para el servicio). Ajustes dice si están activadas; no hay interruptor en el navegador porque el servidor solo acepta GET y no guarda estado. Cada aviso queda en el log.
 
 ## Métricas: qué es fiable y qué no
@@ -132,7 +132,7 @@ T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_e
 
 ## Seguridad y privacidad
 
-- Servidor solo en `127.0.0.1`; rechaza cabeceras `Host` ajenas (protección contra DNS rebinding) y cualquier método que no sea GET/HEAD.
+- Servidor solo en `127.0.0.1`; rechaza cabeceras `Host` ajenas (421, protección contra DNS rebinding) y cualquier método que no sea GET/HEAD (405). Una ruta mal formada (`/%`, `//`) recibe un 400 y el proceso sigue; un fallo al recalcular se registra en el log y se reintenta.
 - Sin CDNs ni recursos externos: CSP `default-src 'self'`. No envía nada fuera.
 - Todo el texto se pinta con `textContent` (sin HTML del servidor).
 - Antes de salir del servidor (al navegador, a `/api/*` o a una notificación), títulos, proyectos, actividad, cronología, errores, pistas de bucle, entornos y el informe del esquema pasan por un enmascarado de secretos (`sk-…`, `ghp_…`, `github_pat_…`, `Bearer …`, JWT, claves AWS/Google/Slack/Stripe, `password=…`, URLs con credenciales, claves PEM).
@@ -150,7 +150,8 @@ T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_e
 ## Estructura
 
 ```
-src/server.ts          servidor HTTP + SSE (127.0.0.1)
+src/server.ts          arranque: puerto, fuente y escucha en 127.0.0.1
+src/panel.ts           servidor HTTP + SSE (importable sin arrancar, con tests)
 src/notify.ts          notificaciones de macOS de lo nuevo que te espera
 src/open.ts            npm run open
 scripts/service.ts     npm run service:install | service:uninstall | service:status

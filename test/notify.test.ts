@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildTree, classifyWaits, rowToAgent } from "../src/data/model.ts";
 import type { Agent, ThreadRow } from "../src/data/types.ts";
-import { type Notice, Notifier, notifyEnabledFromEnv, waitsForPablo } from "../src/notify.ts";
+import { cleanText, type ExecFileFn, type Notice, Notifier, notifyEnabledFromEnv, osascriptSender, waitsForPablo } from "../src/notify.ts";
 
 const NOW = Date.parse("2030-01-01T12:00:00.000Z");
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -125,5 +125,37 @@ describe("notifyEnabledFromEnv", () => {
     assert.equal(notifyEnabledFromEnv({ PANEL_NOTIFY: "0" }, "darwin").enabled, false);
     assert.equal(notifyEnabledFromEnv({ PANEL_NOTIFY: "off" }, "darwin").enabled, false);
     assert.equal(notifyEnabledFromEnv({}, "linux").enabled, false);
+  });
+});
+
+describe("texto de las notificaciones", () => {
+  it("quita los caracteres de control (un byte nulo hacía lanzar a execFile)", () => {
+    assert.equal(cleanText("a\u0000b\n\tc\u001b[31m d"), "a b c [31m d");
+  });
+
+  it("un título con byte nulo no llega a osascript ni tumba el emisor", () => {
+    const calls: string[][] = [];
+    const errors: string[] = [];
+    const exec: ExecFileFn = (_file, args) => {
+      if (args.some((a) => a.includes("\u0000"))) throw new Error("ERR_INVALID_ARG_VALUE");
+      calls.push(args);
+      return undefined;
+    };
+    const n = new Notifier(osascriptSender((m) => errors.push(m), exec), () => NOW);
+    n.update([]);
+    const notices = n.update(world([agent("orq"), agent("nul", { kind: "approval", title: "Título\u0000raro" })]));
+    assert.equal(notices.length, 1);
+    assert.ok(!notices[0].message.includes("\u0000"));
+    assert.equal(calls.length, 1);
+    assert.deepEqual(errors, []);
+  });
+
+  it("si execFile lanza en síncrono, se registra y no se propaga", () => {
+    const errors: string[] = [];
+    const send = osascriptSender((m) => errors.push(m), () => {
+      throw new Error("fallo síncrono");
+    });
+    assert.doesNotThrow(() => send({ keys: [], threadIds: [], title: "t", subtitle: "s", message: "m" }));
+    assert.match(errors[0], /fallo síncrono/);
   });
 });
