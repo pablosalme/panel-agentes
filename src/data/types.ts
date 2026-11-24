@@ -67,6 +67,11 @@ export interface ThreadRow {
   last_item_input: string | null;
   last_item_text: string | null;
   last_item_updated_at: string | null;
+  /** Ítem `subagent` del padre, solo para subagentes nativos sin runs (T3 no les crea runs). */
+  subagent_status: string | null;
+  subagent_started_at: string | null;
+  subagent_completed_at: string | null;
+  subagent_updated_at: string | null;
   last_error_message: string | null;
   pull_requests_json: string | null;
   project_title: string | null;

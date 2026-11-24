@@ -55,7 +55,9 @@ export function seed(db: DatabaseSync, schema = SCHEMA) {
     thread("orq", "Orquestador · falso", { pinnedAt: T0 }),
     thread("hijo-1", "Hijo trabajando", { creationSource: "mcp", lineage: { parentThreadId: "orq", relationshipToParent: "subagent", rootThreadId: "orq" } }, { provider: "grok" }),
     thread("hijo-2", "Hijo con pregunta", { creationSource: "mcp", lineage: { parentThreadId: "orq", relationshipToParent: "subagent", rootThreadId: "orq" } }),
+    // Subagentes nativos, como en la BD real: sin runs; su estado está en el ítem `subagent` del padre.
     thread("sub-1", "Subagente nativo", { creationSource: "provider", lineage: { parentThreadId: "hijo-1", relationshipToParent: "subagent", rootThreadId: "orq" } }),
+    thread("sub-2", "Subagente nativo en marcha", { creationSource: "provider", lineage: { parentThreadId: "orq", relationshipToParent: "subagent", rootThreadId: "orq" } }),
     thread("viejo", "Thread archivado", {}, { archived: true }),
     thread("borrado", "Thread borrado", {}, { deleted: true }),
     thread("roto", "Thread que falló", {}),
@@ -67,7 +69,6 @@ export function seed(db: DatabaseSync, schema = SCHEMA) {
   run.run("r-orq-1", "orq", 1, "completed", T0, T0, JSON.stringify({ startedAt: T0 }));
   run.run("r-h1-1", "hijo-1", 1, "running", T0, null, JSON.stringify({ startedAt: T0 }));
   run.run("r-h2-1", "hijo-2", 1, "running", T0, null, JSON.stringify({ startedAt: T0 }));
-  run.run("r-sub-1", "sub-1", 1, "completed", T0, T0, JSON.stringify({ startedAt: T0 }));
   run.run("r-roto-1", "roto", 1, "failed", T0, T0, JSON.stringify({ startedAt: T0 }));
 
   const item = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?)");
@@ -75,6 +76,8 @@ export function seed(db: DatabaseSync, schema = SCHEMA) {
   item.run("i2", "hijo-1", "r-h1-1", 1, "command_execution", "running", "2030-05-01T09:01:00.000Z", JSON.stringify({ input: "npm test --token=abcdefghijk" }));
   item.run("i3", "hijo-1", "r-h1-1", 2, "checkpoint", "completed", "2030-05-01T09:02:00.000Z", JSON.stringify({}));
   item.run("i4", "roto", "r-roto-1", 1, "error", "failed", T0, JSON.stringify({ failure: { message: "Algo salió mal" } }));
+  item.run("i5", "hijo-1", "r-h1-1", 0, "subagent", "completed", "2030-05-01T09:05:00.000Z", JSON.stringify({ title: "Explora", childThreadId: "sub-1", startedAt: "2030-05-01T09:03:00.000Z", completedAt: "2030-05-01T09:05:00.000Z" }));
+  item.run("i6", "orq", "r-orq-1", 2, "subagent", "running", "2030-05-01T09:06:00.000Z", JSON.stringify({ title: "Busca", childThreadId: "sub-2", startedAt: "2030-05-01T09:06:00.000Z" }));
 
   db.prepare("INSERT INTO scheduled_tasks VALUES ('st1', 'Revisión falsa', 'PROMPT-PRIVADO', 1, ?, 'p1', 'orq', ?, NULL, 'pending', 'TOKEN-FALSO', 'SECRETO-FALSO')").run(
     JSON.stringify({ type: "fixed_time", timeOfDay: "21:00" }),

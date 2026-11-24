@@ -52,8 +52,8 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.equal(orq?.kind, "orquestador");
     assert.equal(orq?.status, "waiting");
     assert.equal(orq?.column, "trabajando");
-    assert.deepEqual(orq?.childIds, ["hijo-1", "hijo-2"]);
-    assert.equal(orq?.activeChildren, 2);
+    assert.deepEqual(orq?.childIds, ["hijo-1", "hijo-2", "sub-2"]);
+    assert.equal(orq?.activeChildren, 3, "el subagente nativo en marcha cuenta como hijo activo");
     assert.equal(orq?.pullRequests[0]?.number, 42);
     assert.equal(orq?.pinned, true);
 
@@ -72,6 +72,26 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.equal(byId.get("sub-1")?.column, "hecho");
     assert.equal(byId.get("roto")?.column, "error");
     assert.equal(byId.get("roto")?.lastError, "Algo salió mal");
+  });
+
+  it("subagentes nativos sin runs: estado y duración del ítem subagent del padre", () => {
+    const source = new T3Source(dir);
+    const snap = source.snapshot();
+    source.close();
+    const byId = new Map(snap.agents.map((a) => [a.id, a]));
+    const done = byId.get("sub-1");
+    assert.equal(done?.status, "completed");
+    assert.equal(done?.column, "hecho");
+    assert.equal(done?.statusSince, "2030-05-01T09:05:00.000Z");
+    assert.equal(done?.metrics.firstStartedAt, "2030-05-01T09:03:00.000Z");
+    assert.equal(done?.metrics.lastCompletedAt, "2030-05-01T09:05:00.000Z");
+    assert.equal(done?.metrics.busyDoneMs, 120_000);
+    assert.equal(done?.metrics.runs, 1);
+    const live = byId.get("sub-2");
+    assert.equal(live?.status, "running", "no sale «Inactivo» aunque no tenga runs");
+    assert.equal(live?.column, "trabajando");
+    assert.equal(live?.activityStartedAt, "2030-05-01T09:06:00.000Z");
+    assert.equal(live?.lastActivityAt, "2030-05-01T09:06:00.000Z");
   });
 
   it("cruza los threads con el mapa de orquestadores", () => {
@@ -153,8 +173,9 @@ describe("T3Source (BD inventada en WAL)", () => {
     const byId = new Map(snap.agents.map((a) => [a.id, a]));
     const today = source.today(byId, new Set(snap.org.nodes.map((n) => n.threadId)), new Date(T0));
     source.close();
-    assert.equal(today.counts.start, 7, "los borrados no cuentan");
-    assert.deepEqual(today.events.filter((e) => e.kind === "done").map((e) => e.threadId).sort(), ["orq", "sub-1"]);
+    assert.equal(today.counts.start, 8, "los borrados no cuentan");
+    assert.deepEqual(today.events.filter((e) => e.kind === "done").map((e) => e.threadId).sort(), ["orq", "sub-1"], "el final del subagente nativo sale del ítem del padre");
+    assert.equal(today.events.find((e) => e.kind === "done" && e.threadId === "sub-1")?.durationMs, 120_000);
     assert.equal(today.events.find((e) => e.kind === "fail")?.detail, "Algo salió mal");
     assert.deepEqual(today.events.filter((e) => e.kind === "wait").map((e) => [e.threadId, e.waitFor]), [["hijo-2", "orquestador"]]);
     assert.deepEqual(today.tokens, { input: 3500, cached: 2400, output: 150, turns: 4, measured: 3 });
@@ -196,10 +217,11 @@ describe("T3Source (BD inventada en WAL)", () => {
     const page = source.timeline("hijo-1", Number.MAX_SAFE_INTEGER, 10);
     assert.deepEqual(
       page.map((i) => i.type),
-      ["command_execution"],
+      ["command_execution", "subagent"],
       "los checkpoints no salen",
     );
-    assert.deepEqual(source.timeline("hijo-1", 1, 10), []);
+    assert.deepEqual(source.timeline("hijo-1", 1, 10).map((i) => i.type), ["subagent"]);
+    assert.deepEqual(source.timeline("hijo-1", 0, 10), []);
     source.close();
   });
 });

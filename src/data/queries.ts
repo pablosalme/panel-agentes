@@ -183,6 +183,16 @@ export function threadsSql(s: SchemaView): string {
     );
   }
   cols.push(
+    ...(actividad && estado
+      ? [
+          "sub.status AS subagent_status",
+          "json_extract(sub.payload_json, '$.startedAt') AS subagent_started_at",
+          "json_extract(sub.payload_json, '$.completedAt') AS subagent_completed_at",
+          "sub.updated_at AS subagent_updated_at",
+        ]
+      : ["NULL AS subagent_status", "NULL AS subagent_started_at", "NULL AS subagent_completed_at", "NULL AS subagent_updated_at"]),
+  );
+  cols.push(
     estado && actividad
       ? `(
     SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, 300)
@@ -229,6 +239,23 @@ export function threadsSql(s: SchemaView): string {
   WHERE i.thread_id = t.thread_id AND i.type NOT IN ('checkpoint', 'todo_list')
   ORDER BY i.ordinal DESC LIMIT 1
 )`);
+  }
+  if (actividad && estado) {
+    // Subagentes nativos: T3 no les crea runs; su estado y duración están en el ítem `subagent`
+    // del padre (childThreadId). Solo se busca si el hijo no tiene ningún run. El CASE evita la
+    // subconsulta en los demás threads y `+si.ordinal` hace que use el índice (thread_id, type):
+    // ordenar por el índice de ordinal recorrería todos los ítems del padre (200 ms con la BD real).
+    joins.push(`LEFT JOIN ${T.items} sub ON sub.turn_item_id = CASE
+  WHEN json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+    AND NOT EXISTS (SELECT 1 FROM ${T.runs} r WHERE r.thread_id = t.thread_id)
+  THEN (
+    SELECT si.turn_item_id FROM ${T.items} si
+    WHERE si.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+      AND si.type = 'subagent'
+      AND json_extract(si.payload_json, '$.childThreadId') = t.thread_id
+    ORDER BY +si.ordinal DESC LIMIT 1
+  )
+END`);
   }
   return `
 SELECT
@@ -353,10 +380,25 @@ export function todayRunsSql(s: SchemaView): string {
     ORDER BY err.updated_at DESC LIMIT 1
   )`
     : "NULL";
+  // Finales de subagentes nativos (sin runs): del ítem `subagent` del padre. Solo se miran los
+  // padres con runs de hoy o en marcha, por índice.
+  const subagents = s.has("actividad")
+    ? `
+UNION ALL
+SELECT json_extract(si.payload_json, '$.childThreadId') AS thread_id, si.turn_item_id AS run_id, si.status,
+  json_extract(si.payload_json, '$.startedAt') AS started_at, json_extract(si.payload_json, '$.completedAt') AS completed_at,
+  CASE WHEN si.status = 'failed' THEN substr(CAST(json_extract(si.payload_json, '$.result') AS TEXT), 1, 300) END AS error
+FROM ${T.items} si
+WHERE si.thread_id IN (SELECT thread_id FROM ${T.runs} WHERE requested_at >= ?1 OR completed_at >= ?1 OR status IN ${ACTIVE_RUN})
+  AND si.type = 'subagent' AND si.status IN ('completed', 'failed')
+  AND json_extract(si.payload_json, '$.completedAt') >= ?1
+  AND NOT EXISTS (SELECT 1 FROM ${T.runs} cr WHERE cr.thread_id = json_extract(si.payload_json, '$.childThreadId'))
+  AND EXISTS (SELECT 1 FROM ${T.threads} c WHERE c.thread_id = json_extract(si.payload_json, '$.childThreadId') AND c.deleted_at IS NULL)`
+    : "";
   return `
 SELECT r.thread_id, r.run_id, r.status, json_extract(r.payload_json, '$.startedAt') AS started_at, r.completed_at, ${error} AS error
 FROM ${T.runs} r
-WHERE r.completed_at >= ? AND r.status IN ('completed', 'failed')
+WHERE r.completed_at >= ?1 AND r.status IN ('completed', 'failed')${subagents}
 `;
 }
 

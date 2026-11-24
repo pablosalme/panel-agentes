@@ -84,7 +84,7 @@ Cuando aparece algo nuevo que te espera a ti, el servidor manda una notificació
 
 ## Métricas: qué es fiable y qué no
 
-- **Duración** y **tiempo trabajando**: de los runs de T3 (`startedAt`, `completed_at`). Un hijo reutilizado para otra tarea suma todo su historial.
+- **Duración** y **tiempo trabajando**: de los runs de T3 (`startedAt`, `completed_at`). Un hijo reutilizado para otra tarea suma todo su historial. Los subagentes nativos no tienen runs en T3 (59 de 59 en la BD real el 2026-11-24): su estado, su duración y su final en «Hoy» salen del ítem `subagent` de su padre (`childThreadId`, `status`, `startedAt`, `completedAt`), y cuentan como una ejecución.
 - **Atascado**: en marcha (no esperando a sus hijos ni a nadie) y sin actividad nueva durante X minutos. Un comando largo (tests, una compilación) también lo dispara; el aviso dice qué estaba haciendo para juzgarlo.
 - **Posible bucle**: la misma llamada (herramienta y argumentos idénticos) al menos 8 veces entre las 20 últimas, solo mientras trabaja. Calibrado con la BD real el 2026-11-24: pasa en 4 de 295 threads en toda su historia. Es una pista: un sondeo legítimo («espera y mira») también la da. Se descartó «muchos runs seguidos»: los orquestadores reciben un run por cada hijo que termina y los hijos reutilizados acumulan decenas, así que no distingue un bucle de lo normal.
 - **Tokens**: de `turnTokenUsage` de cada turno del proveedor (`orchestration_v2_projection_provider_turns`): entrada (incluida la leída de caché, que es casi toda) y salida. La familia suma el thread y sus descendientes sin cruzar a otro orquestador. Límites: Claude y Codex los dan; Grok, OpenCode (en parte) y Cursor no, y el panel dice cuántos turnos van sin datos. Los subagentes nativos no tienen turnos propios en T3. `otherUsage` no se suma: en la BD crece de turno en turno (es un acumulado sin documentar) y sumarlo multiplicaría el total.
@@ -100,7 +100,7 @@ Se evaluaron dos opciones:
    - No necesita credenciales ni tocar el servidor de T3.
    - Los cambios se detectan barato: `PRAGMA data_version` más tamaño y fecha del WAL, cada 500 ms. Con cambios se recalcula (unos 20 ms con 318 threads) y se envía al navegador por SSE solo lo que cambió. Cada 5 s se recalcula igualmente.
 
-El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y `derivePendingBackgroundWork` de su bundle): run activo, último run «presentado» y trabajo en segundo plano que lo mantiene en `waiting`. Verificado el 2026-11-23: los 51 threads no archivados dieron el mismo estado que `t3_thread_list` uno a uno.
+El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y `derivePendingBackgroundWork` de su bundle): run activo, último run «presentado» y trabajo en segundo plano que lo mantiene en `waiting`. Verificado el 2026-11-23: los 51 threads no archivados dieron el mismo estado que `t3_thread_list` uno a uno. Los subagentes nativos (sin runs) toman el estado del ítem `subagent` de su padre.
 
 Garantías de solo lectura: conexión `SQLITE_OPEN_READONLY` + `PRAGMA query_only`, sin `immutable` (la BD está en WAL), consultas cortas en autocommit para no frenar los checkpoints de T3, y ninguna escritura en `~/.t3`, `~/.claude` ni `~/.agentes`. Solo se leen además `server-runtime.json` (únicamente el `pid`, para saber si T3 está abierto) y `environment-id` (para los enlaces `t3-thread://`); de `~/.agentes`, solo `general.md` y la fecha de los ficheros de estado.
 

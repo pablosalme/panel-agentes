@@ -67,6 +67,10 @@ function row(overrides: Partial<ThreadRow> = {}): ThreadRow {
     last_item_input: null,
     last_item_text: null,
     last_item_updated_at: null,
+    subagent_status: null,
+    subagent_started_at: null,
+    subagent_completed_at: null,
+    subagent_updated_at: null,
     last_error_message: null,
     pull_requests_json: null,
     project_title: "Proyecto inventado",
@@ -113,6 +117,32 @@ describe("deriveStatus", () => {
 
   it("un fallo se queda en failed aunque haya hijos", () => {
     assert.equal(deriveStatus(row({ presented_status: "failed", bg_subagents: 1 })), "failed");
+  });
+
+  it("subagente nativo sin runs: manda el ítem subagent del padre", () => {
+    const sub = { relationship: "subagent", creation_source: "provider", parent_thread_id: "p" } as const;
+    assert.equal(deriveStatus(row({ ...sub, subagent_status: "running" })), "running");
+    assert.equal(deriveStatus(row({ ...sub, subagent_status: "pending" })), "starting");
+    assert.equal(deriveStatus(row({ ...sub, subagent_status: "completed" })), "completed");
+    assert.equal(deriveStatus(row({ ...sub, subagent_status: "failed" })), "failed");
+    assert.equal(deriveStatus(row({ ...sub, subagent_status: "interrupted" })), "interrupted");
+    assert.equal(deriveStatus(row({ ...sub })), "idle", "sin ítem ni runs sigue inactivo");
+    assert.equal(deriveStatus(row({ ...sub, subagent_status: "running", presented_status: "completed" })), "completed", "si tiene runs, mandan los runs");
+  });
+
+  it("subagente nativo: duración, actividad y desde cuándo, del ítem", () => {
+    const base = { relationship: "subagent", creation_source: "provider", parent_thread_id: "p", subagent_started_at: "2030-01-01T10:01:00.000Z", subagent_updated_at: "2030-01-01T10:09:00.000Z" };
+    const live = rowToAgent(row({ ...base, subagent_status: "running" }), Date.parse("2030-01-01T10:10:00.000Z"));
+    assert.equal(live.column, "trabajando");
+    assert.equal(live.statusSince, "2030-01-01T10:01:00.000Z");
+    assert.equal(live.activityStartedAt, "2030-01-01T10:01:00.000Z");
+    assert.equal(live.lastActivityAt, "2030-01-01T10:09:00.000Z");
+    assert.deepEqual([live.metrics.runs, live.metrics.firstStartedAt, live.metrics.lastCompletedAt, live.metrics.busyDoneMs], [1, "2030-01-01T10:01:00.000Z", null, 0]);
+    const done = rowToAgent(row({ ...base, subagent_status: "completed", subagent_completed_at: "2030-01-01T10:04:00.000Z" }));
+    assert.equal(done.column, "hecho");
+    assert.equal(done.statusSince, "2030-01-01T10:04:00.000Z");
+    assert.equal(done.activityStartedAt, null);
+    assert.equal(done.metrics.busyDoneMs, 180_000);
   });
 
   it("estados desconocidos caen en idle", () => {

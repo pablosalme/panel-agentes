@@ -54,11 +54,29 @@ export function pendingChildrenCount(row: ThreadRow): number {
   return Math.max(holding, (row.bg_subagents ?? 0) + (row.bg_tools ?? 0));
 }
 
+/** Estado del ítem `subagent` del padre → estado de thread (subagentes nativos, sin runs). */
+const SUBAGENT_ITEM_STATUS: Record<string, T3Status> = {
+  pending: "starting",
+  running: "running",
+  waiting: "waiting",
+  completed: "completed",
+  failed: "failed",
+  interrupted: "interrupted",
+  cancelled: "cancelled",
+};
+
+/** ¿Subagente nativo sin runs, con su estado en el ítem `subagent` del padre? */
+export function fromSubagentItem(row: Pick<ThreadRow, "activity_status" | "presented_status" | "subagent_status">): boolean {
+  return !row.activity_status && !row.presented_status && Boolean(row.subagent_status);
+}
+
 /** Estado del thread con las mismas reglas que t3_thread_list. */
 export function deriveStatus(row: ThreadRow): T3Status {
   if (row.activity_status && ACTIVE_RUN_STATUSES.has(row.activity_status)) {
     return asStatus(row.activity_status);
   }
+  // T3 no crea runs para los subagentes nativos: manda el ítem `subagent` de su padre.
+  if (fromSubagentItem(row)) return SUBAGENT_ITEM_STATUS[row.subagent_status ?? ""] ?? "idle";
   const settled = asStatus(row.presented_status);
   if (settled === "failed") return settled;
   return pendingChildrenCount(row) > 0 ? "waiting" : settled;
@@ -332,9 +350,14 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     : null;
   const snoozed = isSnoozed(row.snoozed_until, nowMs);
   const column = statusToColumn(status, waitingOnUser !== null, snoozed);
-  const statusSince = LIVE_STATUSES.has(status)
-    ? (row.activity_started_at ?? row.presented_started_at ?? row.presented_requested_at ?? row.updated_at)
-    : (row.presented_completed_at ?? row.updated_at);
+  const viaItem = fromSubagentItem(row);
+  const live = LIVE_STATUSES.has(status);
+  const activityStartedAt = viaItem ? (live ? row.subagent_started_at : null) : row.activity_started_at;
+  const statusSince = viaItem
+    ? ((live ? row.subagent_started_at : row.subagent_completed_at) ?? row.updated_at)
+    : live
+      ? (row.activity_started_at ?? row.presented_started_at ?? row.presented_requested_at ?? row.updated_at)
+      : (row.presented_completed_at ?? row.updated_at);
   let now: Agent["now"] = null;
   if (row.last_item_type) {
     const s = summarizeItem({
@@ -363,7 +386,7 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     waitingOnUser,
     pendingChildren: pendingChildrenCount(row),
     statusSince: waitingOnUser ? waitingOnUser.since : statusSince,
-    lastActivityAt: latestIso(row.last_item_updated_at, row.updated_at),
+    lastActivityAt: latestIso(row.last_item_updated_at, row.updated_at, viaItem ? row.subagent_updated_at : null),
     now,
     parentId: row.parent_thread_id,
     rootId: row.root_thread_id,
@@ -384,9 +407,24 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     pullRequests: prs,
     lastError: maskSecrets(row.last_error_message),
     orphan: false,
-    activityStartedAt: row.activity_started_at,
-    // Lo completa source.ts con los runs, los turnos del proveedor y metrics.ts.
-    metrics: { runs: 0, firstStartedAt: null, lastCompletedAt: null, busyDoneMs: 0, tokens: null, familyTokens: null, loop: null },
+    activityStartedAt,
+    // Lo completa source.ts con los runs, los turnos del proveedor y metrics.ts. Los subagentes
+    // nativos no tienen runs: su única ejecución es la del ítem `subagent` del padre.
+    metrics: viaItem ? subagentMetrics(row) : { runs: 0, firstStartedAt: null, lastCompletedAt: null, busyDoneMs: 0, tokens: null, familyTokens: null, loop: null },
+  };
+}
+
+function subagentMetrics(row: ThreadRow): Agent["metrics"] {
+  const start = row.subagent_started_at ? Date.parse(row.subagent_started_at) : Number.NaN;
+  const end = row.subagent_completed_at ? Date.parse(row.subagent_completed_at) : Number.NaN;
+  return {
+    runs: row.subagent_started_at ? 1 : 0,
+    firstStartedAt: row.subagent_started_at,
+    lastCompletedAt: row.subagent_completed_at,
+    busyDoneMs: Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0,
+    tokens: null,
+    familyTokens: null,
+    loop: null,
   };
 }
 
