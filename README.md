@@ -21,12 +21,12 @@ npm run open                 # lo abre en el navegador: http://127.0.0.1:4517
 npm run service:uninstall    # lo descarga y manda el plist a la Papelera
 ```
 
-- Plist: `~/Library/LaunchAgents/com.pablosalme.panel-agentes.plist`, generado desde el repo (no editarlo a mano: reinstalar). `RunAtLoad` y `KeepAlive`; launchd lo relanza como mucho cada 10 s si muere.
+- Plist: `~/Library/LaunchAgents/com.pablosalme.panel-agentes.plist`, generado desde el repo (no editarlo a mano: reinstalar). Se valida con `plutil` antes de instalarlo: si no es válido, no queda ningún plist. `RunAtLoad` y `KeepAlive` con `SuccessfulExit` en falso: launchd lo relanza solo si muere con error, como mucho cada 30 s (`ThrottleInterval`). Si el puerto está ocupado, el servidor lo dice en el log y sale con 0, así que no entra en un bucle de reinicios: cuando el puerto quede libre, `launchctl kickstart -k gui/$(id -u)/com.pablosalme.panel-agentes` (o al iniciar sesión).
 - Ejecuta `src/server.ts` del repo con la ruta absoluta del primer `node` del PATH al instalar (por ejemplo `/opt/homebrew/bin/node`, que sobrevive a las actualizaciones de Homebrew). Si cambias de Node o mueves el repo, vuelve a instalar.
-- Log: `~/Library/Logs/panel-agentes/panel.log` (arranque, cambios en el esquema de T3, notificaciones y errores). No rota: es poco, pero se puede vaciar a mano.
+- Log: `~/Library/Logs/panel-agentes/panel.log` (arranque, cambios en el esquema de T3, notificaciones y errores). Al arrancar, si pasa de 5 MB, se copia a `panel.log.1` (sustituyendo el anterior) y se vacía: launchd lo tiene abierto en modo añadir, así que renombrarlo no serviría.
 - Tras cambiar el código (o un `git pull`), reinícialo: `launchctl kickstart -k gui/$(id -u)/com.pablosalme.panel-agentes`.
 - Variables al instalar: `PANEL_NOTIFY=0`, `PANEL_ESCALATE_MIN`, `PANEL_PORT`, `T3_DB`, `T3_USERDATA` y `PANEL_AGENTES_DIR` puestas al ejecutar `service:install` se copian al plist (por ejemplo `PANEL_NOTIFY=0 npm run service:install`).
-- `service:install` se niega si el puerto lo ocupa otro proceso; si el servicio ya estaba cargado, lo reinstala.
+- `service:install` se niega si el puerto lo ocupa otro proceso; si el servicio ya estaba cargado, lo reinstala. `service:status` mira el puerto del plist instalado (su `PANEL_PORT`), no el de la terminal.
 - Diagnóstico a mano: `launchctl print gui/$(id -u)/com.pablosalme.panel-agentes`.
 
 ### A mano (desarrollo)

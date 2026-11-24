@@ -8,15 +8,17 @@
  * Toca solo ~/Library/LaunchAgents/<label>.plist y ~/Library/Logs/panel-agentes/.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildPlist, DEFAULT_LABEL, pickNode, serviceEnv } from "./launchd.ts";
+import { buildPlist, DEFAULT_LABEL, pickNode, portFromPlist, serviceEnv } from "./launchd.ts";
 
 const LABEL = process.env.PANEL_SERVICE_LABEL ?? DEFAULT_LABEL;
-const PORT = Number(process.env.PANEL_PORT ?? 4517);
+const DEFAULT_PORT = 4517;
+/** Puerto para instalar: PANEL_PORT o el de por defecto. Para status, manda el del plist instalado. */
+let PORT = Number(process.env.PANEL_PORT ?? DEFAULT_PORT);
 const HOME = homedir();
 const REPO = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const SERVER = join(REPO, "src", "server.ts");
@@ -104,9 +106,15 @@ async function install(): Promise<void> {
   mkdirSync(LOG_DIR, { recursive: true });
   mkdirSync(join(HOME, "Library", "LaunchAgents"), { recursive: true });
   const plist = buildPlist({ label: LABEL, node, server: SERVER, cwd: REPO, log: LOG, env: serviceEnv(process.env) });
-  writeFileSync(PLIST, plist, { mode: 0o644 });
-  const lint = spawnSync("/usr/bin/plutil", ["-lint", PLIST], { encoding: "utf8" });
-  if (lint.status !== 0) throw new Error(`plist no válido: ${lint.stdout}${lint.stderr}`);
+  // Se valida en un fichero temporal: si plutil lo rechaza, no queda ningún plist instalado.
+  const tmp = `${PLIST}.tmp-${process.pid}`;
+  writeFileSync(tmp, plist, { mode: 0o644 });
+  const lint = spawnSync("/usr/bin/plutil", ["-lint", tmp], { encoding: "utf8" });
+  if (lint.status !== 0) {
+    unlinkSync(tmp);
+    throw new Error(`plist no válido (no se instala): ${lint.stdout}${lint.stderr}`);
+  }
+  renameSync(tmp, PLIST);
   launchctl("enable", TARGET);
   const boot = launchctl("bootstrap", DOMAIN, PLIST);
   if (!boot.ok) throw new Error(`launchctl bootstrap falló: ${boot.out}`);
@@ -137,6 +145,8 @@ async function uninstall(): Promise<void> {
 }
 
 async function status(): Promise<void> {
+  // El puerto es el del servicio instalado (su plist), no el de esta terminal.
+  if (existsSync(PLIST)) PORT = portFromPlist(readFileSync(PLIST, "utf8")) ?? DEFAULT_PORT;
   const p = launchctl("print", TARGET);
   console.log(`Servicio ${TARGET}: ${p.ok ? "cargado" : "no cargado"}`);
   if (p.ok) {

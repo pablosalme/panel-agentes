@@ -4,6 +4,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { T3Source } from "./data/source.ts";
+import { LOG_MAX_BYTES, rotateLog } from "./logfile.ts";
 import { Notifier, notifyEnabledFromEnv, osascriptSender } from "./notify.ts";
 import { HOST, type LogFn, Panel, RETRY_MS } from "./panel.ts";
 
@@ -28,6 +29,9 @@ const log: LogFn = (level, message) => {
 };
 
 const PORT = parsePort();
+/** Lanzado por launchd (el plist pone PANEL_SERVICE=1). */
+const AS_SERVICE = process.env.PANEL_SERVICE === "1";
+if (rotateLog(process.env.PANEL_LOG)) log("info", `Log rotado: pasaba de ${LOG_MAX_BYTES / 1024 / 1024} MB; lo anterior está en ${process.env.PANEL_LOG}.1`);
 const notifyConfig = notifyEnabledFromEnv();
 const source = new T3Source();
 const panel = new Panel({
@@ -52,9 +56,11 @@ panel.listen(PORT).then(
   (error: NodeJS.ErrnoException) => {
     if (error.code === "EADDRINUSE") {
       log("error", `El puerto ${PORT} está ocupado (¿el servicio de launchd? «npm run service:status»). Usa otro: PANEL_PORT=4518 npm start`);
-    } else {
-      log("error", String(error));
+      // Como servicio, salir con 0: launchd (KeepAlive con SuccessfulExit false) no lo relanza en
+      // bucle mientras otro proceso tenga el puerto. A mano, 1 para que la terminal lo vea.
+      process.exit(AS_SERVICE ? 0 : 1);
     }
+    log("error", String(error));
     process.exit(1);
   },
 );

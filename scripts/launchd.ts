@@ -23,12 +23,17 @@ function xml(text: string): string {
 
 const str = (text: string) => `<string>${xml(text)}</string>`;
 
+/** Segundos mínimos entre dos arranques seguidos (launchd usa 10 por defecto). */
+export const THROTTLE_SECONDS = 30;
+
 /**
- * LaunchAgent de usuario: arranca al iniciar sesión (RunAtLoad), se relanza si se cae
- * (KeepAlive, como mucho cada 10 s) y escribe la salida en ~/Library/Logs/panel-agentes.
+ * LaunchAgent de usuario: arranca al iniciar sesión (RunAtLoad) y se relanza solo si se cae con
+ * error (KeepAlive con SuccessfulExit false, como mucho cada 30 s). Si el puerto está ocupado, el
+ * servidor sale con 0 y no entra en un bucle de reinicios. La salida va a ~/Library/Logs/panel-agentes;
+ * PANEL_LOG le dice al servidor qué fichero rotar al arrancar.
  */
 export function buildPlist(o: PlistOptions): string {
-  const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...o.env };
+  const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", PANEL_SERVICE: "1", PANEL_LOG: o.log, ...o.env };
   const envXml = Object.entries(env)
     .map(([k, v]) => `      <key>${xml(k)}</key>\n      ${str(v)}`)
     .join("\n");
@@ -53,9 +58,12 @@ ${envXml}
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+      <key>SuccessfulExit</key>
+      <false/>
+    </dict>
     <key>ThrottleInterval</key>
-    <integer>10</integer>
+    <integer>${THROTTLE_SECONDS}</integer>
     <key>StandardOutPath</key>
     ${str(o.log)}
     <key>StandardErrorPath</key>
@@ -77,6 +85,13 @@ export function pickNode(pathEnv: string | undefined, exists: (file: string) => 
     if (exists(candidate)) return candidate;
   }
   return fallback;
+}
+
+/** Puerto del servicio según su plist (PANEL_PORT); null si no lo fija (usa el de por defecto). */
+export function portFromPlist(xmlText: string): number | null {
+  const m = /<key>PANEL_PORT<\/key>\s*<string>(\d{1,5})<\/string>/.exec(xmlText);
+  const port = m ? Number(m[1]) : Number.NaN;
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
 }
 
 /** Variables de entorno que se copian al servicio (solo las que estén puestas). */
