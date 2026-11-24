@@ -997,6 +997,42 @@ function laneEl(a, node, roots, all, stop) {
   );
 }
 
+/** @type {Record<string, string>} */
+const ENV_STATE = { ok: "Enlazado", error: "Con error", caducado: "Caducado", aislado: "Aislado", "sin-contacto": "Sin contacto reciente" };
+
+/**
+ * Entornos enlazados de T3 (VPS u otros Mac). Solo lo que guarda la BD local: sus threads viven
+ * en ese entorno y el panel no se conecta a él.
+ * @param {import("../src/data/types.ts").LinkedEnvironment[]} envs
+ */
+function envSection(envs) {
+  return h("section", { class: "envs" }, [
+    h("h2", { class: "org-title" }, [
+      `Entornos enlazados · ${envs.length}`,
+      h("span", { class: "org-meta" }, [h("span", { class: "off", title: "El panel solo lee la BD de este Mac y no se conecta a otros entornos (haría falta el secreto del enlace)." }, ["sus threads no se ven desde este Mac"])]),
+    ]),
+    h(
+      "div",
+      { class: "env-grid" },
+      envs.map((e) =>
+        h("div", { class: `env state-${e.state}` }, [
+          h("div", { class: "env-head" }, [icon("globe"), h("b", {}, [e.label]), h("span", { class: "chip plain env-state" }, [ENV_STATE[e.state] ?? e.state])]),
+          h("div", { class: "env-sub" }, [
+            [
+              e.access ? `Acceso: ${e.access}` : "",
+              e.lastReachedAt ? `Último contacto: hace ${ago(e.lastReachedAt)}` : "Nunca contactado",
+              e.expiresAt ? `Caduca: ${clock(e.expiresAt)}` : "",
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ]),
+          e.lastError ? h("div", { class: "env-err" }, [e.lastError]) : null,
+        ]),
+      ),
+    ),
+  ]);
+}
+
 function renderOrg() {
   const org = store.org;
   const nodes = (org?.nodes ?? []).filter((n) => store.agents.has(n.threadId));
@@ -1099,6 +1135,8 @@ function renderOrg() {
   );
   parts.push(laneNodes.length ? h("div", { class: "org-grid" }, laneNodes) : h("p", { class: "empty" }, ["Ningún orquestador con estos filtros"]));
   if (looseEntry) parts.push(h("div", { class: "org-grid loose" }, [looseEntry]));
+  const envs = org?.environments ?? [];
+  if (envs.length) parts.push(reuse({ key: "__entornos", sig: JSON.stringify([envs, Math.floor(Date.now() / 60000)]), make: () => envSection(envs) }));
   if (archivedTotal && !prefs.archived) {
     parts.push(
       h("p", { class: "org-foot" }, [
@@ -1515,6 +1553,7 @@ const connText = $("#conn-text");
 const updatedEl = $("#updated");
 const schemaEl = $("#schema-info");
 const notifyEl = $("#notify-info");
+const envEl = $("#env-info");
 const banner = $("#banner");
 const statsEl = $("#stats");
 const projectsEl = $("#projects");
@@ -1634,6 +1673,9 @@ function renderStatus() {
   connText.textContent = text;
   updatedEl.textContent = `${text} · ${changedText}`;
 
+  const envN = store.org?.environments?.length ?? 0;
+  envEl.textContent = `Entornos enlazados: ${envN}${envN ? " (sus threads no se ven desde este Mac)" : ""}`;
+  envEl.hidden = !store.org;
   const notify = store.panel?.notify;
   notifyEl.textContent = notify ? `Notificaciones de macOS: ${notify.reason}` : "";
   notifyEl.hidden = !notify;

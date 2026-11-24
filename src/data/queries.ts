@@ -268,6 +268,16 @@ FROM ${T.scheduled}
 ORDER BY title
 `;
 
+/**
+ * Entornos enlazados. Solo columnas inocuas: nunca `secret_name` ni `urls_json` (nombre del
+ * secreto del enlace y direcciones del entorno).
+ */
+export const ENVIRONMENTS_SQL = `
+SELECT environment_id, label, access, linked_at, expires_at, last_reached_at, last_error, fenced
+FROM ${T.environments}
+ORDER BY label
+`;
+
 /** Consulta de threads con el esquema completo esperado (referencia y tests). */
 export const THREADS_SQL = threadsSql(viewOf(fullSchemaInfo()));
 

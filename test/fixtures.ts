@@ -26,6 +26,8 @@ CREATE TABLE projection_thread_pull_requests (thread_id TEXT NOT NULL, host TEXT
   url TEXT NOT NULL, source TEXT NOT NULL, linked_at TEXT NOT NULL, snapshot_json TEXT, stack_json TEXT, PRIMARY KEY (thread_id, host, repository, number));
 CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider_thread_id TEXT NOT NULL,
   node_id TEXT NOT NULL, run_attempt_id TEXT, ordinal INTEGER NOT NULL, status TEXT NOT NULL, started_at TEXT, completed_at TEXT, payload_json TEXT NOT NULL);
+CREATE TABLE peer_environment_links (environment_id TEXT PRIMARY KEY, secret_name TEXT NOT NULL, label TEXT NOT NULL, urls_json TEXT NOT NULL,
+  access TEXT NOT NULL, linked_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_reached_at TEXT, last_error TEXT, fenced INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE effect_sql_migrations (migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL);
 `;
 
@@ -80,6 +82,11 @@ export function seed(db: DatabaseSync, schema = SCHEMA) {
   );
   db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('q1', 'hijo-2', 'n', NULL, 'user_input', 'pending', ?, NULL, '{}')").run(T0);
   db.prepare("INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('hijo-1', 2)").run();
+  db.prepare("INSERT INTO peer_environment_links VALUES ('env-1', 'NOMBRE-SECRETO-FALSO', 'vps inventada', ?, 'full', ?, '2099-01-01T00:00:00.000Z', ?, NULL, 0)").run(
+    JSON.stringify(["https://usuario:CLAVE-FALSA@10.99.99.99:3773"]),
+    T0,
+    T0,
+  );
   const turn = db.prepare("INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, 'pt', 'n', NULL, ?, 'completed', ?, ?, ?)");
   const usage = (input: number, cached: number, output: number) =>
     JSON.stringify({ turnTokenUsage: { inputTokens: input, cachedInputTokens: cached, outputTokens: output, otherUsage: { inputTokens: 999999, outputTokens: 9 } } });

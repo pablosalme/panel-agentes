@@ -112,6 +112,17 @@ describe("T3Source (BD inventada en WAL)", () => {
     for (const secret of ["PROMPT-PRIVADO", "TOKEN-FALSO", "SECRETO-FALSO"]) assert.ok(!json.includes(secret), `no sale ${secret}`);
   });
 
+  it("lista los entornos enlazados sin el secreto ni las direcciones", () => {
+    const source = new T3Source(dir, agentesDir);
+    const snap = source.snapshot();
+    source.close();
+    assert.equal(snap.org.environments.length, 1);
+    assert.equal(snap.org.environments[0].label, "vps inventada");
+    assert.equal(snap.org.environments[0].access, "full");
+    const json = JSON.stringify(snap);
+    for (const secret of ["NOMBRE-SECRETO-FALSO", "CLAVE-FALSA", "10.99.99.99"]) assert.ok(!json.includes(secret), `no sale ${secret}`);
+  });
+
   it("calcula duraciones y tokens propios y de la familia (sin el otherUsage acumulado)", () => {
     const source = new T3Source(dir, agentesDir);
     const snap = source.snapshot();

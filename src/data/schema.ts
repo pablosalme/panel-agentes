@@ -23,6 +23,7 @@ export const T = {
   pullRequests: "projection_thread_pull_requests",
   scheduled: "scheduled_tasks",
   providerTurns: "orchestration_v2_projection_provider_turns",
+  environments: "peer_environment_links",
   migrations: "effect_sql_migrations",
 } as const;
 
@@ -38,7 +39,8 @@ export type Feature =
   | "segundoPlano"
   | "prs"
   | "tareas"
-  | "tokens";
+  | "tokens"
+  | "entornos";
 
 interface Requirement {
   label: string;
@@ -68,6 +70,10 @@ export const REQUIREMENTS: Record<Feature, Requirement> = {
     needs: { [T.scheduled]: ["task_id", "title", "enabled", "thread_id", "project_id", "schedule_json", "next_run_at", "last_run_at", "last_run_status"] },
   },
   tokens: { label: "Tokens", needs: { [T.providerTurns]: ["thread_id", "started_at", "payload_json"] } },
+  entornos: {
+    label: "Entornos enlazados",
+    needs: { [T.environments]: ["environment_id", "label", "access", "linked_at", "expires_at", "last_reached_at", "last_error", "fenced"] },
+  },
 };
 
 /** Columnas presentes por tabla (conjunto vacío = la tabla no existe). */

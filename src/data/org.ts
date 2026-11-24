@@ -237,5 +237,5 @@ export function analyzeOrg(agents: Agent[], map: MapRead, scheduled: ScheduledTa
   }
 
   nodes.sort((x, y) => x.order - y.order);
-  return { map: { ok: map.ok, error: map.error, entries: map.entries.length }, nodes, warnings, scheduled };
+  return { map: { ok: map.ok, error: map.error, entries: map.entries.length }, nodes, warnings, scheduled, environments: [] };
 }

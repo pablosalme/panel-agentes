@@ -293,11 +293,26 @@ export interface OrgWarning {
   text: string;
 }
 
+/** Entorno remoto enlazado (solo lo que guarda la BD local; nunca secretos ni direcciones). */
+export interface LinkedEnvironment {
+  id: string;
+  label: string;
+  access: string | null;
+  linkedAt: string | null;
+  expiresAt: string | null;
+  lastReachedAt: string | null;
+  lastError: string | null;
+  fenced: boolean;
+  state: "ok" | "error" | "caducado" | "aislado" | "sin-contacto";
+}
+
 export interface Org {
   map: { ok: boolean; error: string | null; entries: number };
   nodes: OrgNode[];
   warnings: OrgWarning[];
   scheduled: ScheduledTask[];
+  /** Entornos enlazados de T3; sus threads no están en la BD local. */
+  environments: LinkedEnvironment[];
 }
 
 /** Ajustes del servidor que el navegador enseña (no se cambian desde el navegador). */

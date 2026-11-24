@@ -16,7 +16,9 @@ import {
 } from "./metrics.ts";
 import { buildTree, classifyWaits, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
+import { type EnvironmentRow, linkedEnvironment } from "./environments.ts";
 import {
+  ENVIRONMENTS_SQL,
   LOOP_SQL,
   RUN_METRICS_SQL,
   SCHEDULED_SQL,
@@ -62,7 +64,7 @@ export class T3Source {
   private timelineStmt: StatementSync | null = null;
   private versionStmt: StatementSync | null = null;
   private schemaVersionStmt: StatementSync | null = null;
-  private stmts: Partial<Record<"runMetrics" | "tokens" | "loop" | "todayStarts" | "todayRuns" | "todayRequests" | "todayCards" | "todayTokens", StatementSync>> = {};
+  private stmts: Partial<Record<"environments" | "runMetrics" | "tokens" | "loop" | "todayStarts" | "todayRuns" | "todayRequests" | "todayCards" | "todayTokens", StatementSync>> = {};
   private lastError: string | null = null;
   private schemaReport: SchemaReport | null = null;
   private schemaView: SchemaView | null = null;
@@ -205,6 +207,7 @@ export class T3Source {
       this.stmts.todayCards = db.prepare(todayCardsSql(view));
     }
     if (view.has("esperas")) this.stmts.todayRequests = db.prepare(todayRequestsSql(view));
+    if (view.has("entornos")) this.stmts.environments = db.prepare(ENVIRONMENTS_SQL);
     this.stmts.todayStarts = db.prepare(TODAY_STARTS_SQL);
   }
 
@@ -303,6 +306,7 @@ export class T3Source {
       const nowMs = Date.now();
       const agents = buildTree(rows.map((row) => rowToAgent(row, nowMs)));
       const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
+      org.environments = ((this.stmts.environments?.all() ?? []) as unknown as EnvironmentRow[]).map((row) => linkedEnvironment(row, nowMs));
       const orchestratorIds = new Set(org.nodes.map((n) => n.threadId));
       classifyWaits(agents, orchestratorIds);
       this.addMetrics(agents);
@@ -316,7 +320,7 @@ export class T3Source {
         generatedAt: new Date().toISOString(),
         source: this.state(false),
         agents: [],
-        org: { map: { ok: false, error: null, entries: 0 }, nodes: [], warnings: [], scheduled: [] },
+        org: { map: { ok: false, error: null, entries: 0 }, nodes: [], warnings: [], scheduled: [], environments: [] },
       };
     }
   }

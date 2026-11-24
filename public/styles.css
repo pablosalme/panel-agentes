@@ -739,6 +739,20 @@ details.d-section[open] > summary .ico { transform: rotate(90deg); }
 .trouble-line .ico { color: var(--c-error); margin-top: 2px; }
 .field input[type="number"] { height: 36px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-sunk); padding: 0 8px; font-size: 0.95rem; font-weight: 500; width: 100%; }
 
+/* ---------- entornos enlazados ---------- */
+
+.envs { display: flex; flex-direction: column; gap: 10px; }
+.env-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.env { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.env-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.env-head b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-head .ico { color: var(--text-3); }
+.env-sub { font-size: 0.82rem; color: var(--text-3); }
+.env-err { font-size: 0.82rem; color: var(--c-error); overflow-wrap: anywhere; }
+.env.state-ok .env-state { color: var(--c-trabajando); }
+.env.state-error .env-state, .env.state-caducado .env-state { color: var(--c-error); }
+.env.state-aislado .env-state, .env.state-sin-contacto .env-state { color: var(--c-esperandote); }
+
 /* ---------- hoy ---------- */
 
 .today { display: flex; flex-direction: column; gap: 12px; max-width: 980px; }
