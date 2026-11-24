@@ -326,6 +326,7 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     runtimeMode: row.runtime_mode,
     pullRequests: prs,
     lastError: maskSecrets(row.last_error_message),
+    orphan: false,
   };
 }
 
@@ -338,11 +339,13 @@ export function buildTree(agents: Agent[]): Agent[] {
   for (const agent of agents) {
     agent.childIds = [];
     agent.activeChildren = 0;
+    agent.orphan = false;
   }
   for (const agent of agents) {
     if (!agent.parentId) continue;
     const parent = byId.get(agent.parentId);
     if (!parent || parent.id === agent.id) {
+      agent.orphan = !parent;
       agent.parentId = null;
       continue;
     }

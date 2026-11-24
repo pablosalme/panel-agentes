@@ -2,7 +2,7 @@
 
 Qué es: panel web local, en vivo y de solo lectura, con todos los agentes de T3 Code de este Mac (orquestadores, hijos delegados y subagentes nativos de cualquier proveedor) en un kanban, con sus relaciones padre-hijo.
 Para quién: Pablo, para tenerlo abierto en el navegador o en una segunda pantalla.
-Estado: v1 funcional (2026-11-23). Solo monitoriza; no controla agentes.
+Estado: v1 funcional (2026-11-23); rediseño responsive y mapa de orquestadores (2026-11-24). Solo monitoriza; no controla agentes.
 
 ## Arranque
 
@@ -17,19 +17,28 @@ npm run open       # en otra terminal: lo abre en el navegador
 
 - Puerto: 4517 por defecto. Para cambiarlo: `PANEL_PORT=4600 npm start` o `npm start -- --port 4600`. Si está ocupado, lo dice y sale.
 - Escucha solo en `127.0.0.1`. Ctrl+C lo para.
-- Otras rutas: `T3_DB=/ruta/statev2.sqlite` o `T3_USERDATA=/ruta/userdata` si T3 guarda los datos en otro sitio.
+- Otras rutas: `T3_DB=/ruta/statev2.sqlite` o `T3_USERDATA=/ruta/userdata` si T3 guarda los datos en otro sitio; `PANEL_AGENTES_DIR=/ruta` si las reglas y el estado de los orquestadores no están en `~/.agentes`.
 - Comprobaciones: `npm test`, `npm run typecheck`, `npm run lint` (o todo junto con `npm run check`).
 
 ## Qué muestra
 
-- **Kanban** con seis columnas: En cola / arrancando, Trabajando (incluye a quien espera a sus hijos), Esperándote (preguntas, aprobaciones, secretos o enlaces pendientes), En pausa / idle, Hecho y Error / cancelado. Los archivados están ocultos salvo con el interruptor «Archivados».
-- **Tarjeta**: tipo (orquestador, thread principal, hijo o subagente) con icono y color; proyecto; proveedor y modelo con un color por proveedor; qué está haciendo (última herramienta o mensaje en una línea); tiempo en el estado y desde la última actividad; hijos activos; PR enlazados; aviso destacado si te espera. Las que trabajan laten.
-- **Conectores** padre → hijo dibujados sobre el tablero; siguen a las tarjetas cuando cambian de columna (animación FLIP). Verde discontinuo: hijo trabajando. Al pasar el ratón o seleccionar una tarjeta se resalta su familia (ancestros y descendientes) y se atenúa el resto. Se pueden ocultar o mostrar solo al señalar.
-- **Árbol**: una ficha por orquestador o familia con sus hijos y subagentes anidados; debajo, los threads sin hijos.
-- **Detalle** (clic en una tarjeta): metadatos completos, padre, raíz e hijos navegables, botón «Abrir en T3 Code» y cronología de mensajes y herramientas (40 por página, «Cargar más», se refresca sola).
-- **Filtros**: texto (`/` enfoca la búsqueda), proyecto, proveedor, tipo, solo activos, archivados, modo compacto. Se recuerdan en el navegador.
-- Modo claro, oscuro o automático; botones A− / A+ para leerlo a distancia.
-- Indicador «En vivo» / «Reconectando» / «Fuente no disponible», hora del último cambio y aviso si T3 está cerrado.
+Dos vistas (iconos arriba a la derecha):
+
+- **Mapa de orquestadores** (por defecto). Es como se trabaja en T3: un orquestador por proyecto o subámbito que delega en hijos, el General que da de alta proyectos y el Supervisor que audita. Responde de un vistazo qué orquestadores hay, cuáles trabajan, quién tiene hijos en marcha, qué te espera y quién lleva tiempo parado; el kanban lo dice por estado, pero no por quién.
+  - Arriba, **General** y **Supervisor** con su papel y sus tareas programadas («cada día 21:00»).
+  - **Avisos de configuración** (plegables): orquestador del mapa que no existe o está archivado, título «Orquestador · X» fuera del mapa o con otro ámbito, orquestador sin fijar, ámbito repetido, orquestador sin fichero de estado e hijos cuyo padre ya no existe. Clic en un aviso abre ese thread.
+  - **Una ficha por orquestador**, en el orden del mapa: ámbito (`marca/` atenuado + `web`), proyecto, modelo, tarea programada si tiene, y el resumen de sus hijos con barra de colores y texto («1 en curso · 1 hecho», como lo escriben los orquestadores) más los archivados contados aparte. Debajo, sus hijos vivos con los subagentes anidados (4 y «Ver más»). Franja verde si algo de la familia trabaja, ámbar con campana si algo te espera, atenuada con «parado 4 d» si lleva más de 48 h quieta, y un icono si tiene avisos.
+  - **Sin orquestador**: threads de nivel superior que no cuelgan de ninguno.
+  - Los archivados no se ven, pero se cuentan en cada ficha y al pie («307 archivados ocultos · mostrar»).
+- **Contadores** grandes por estado arriba: En cola, Trabajando (incluye a quien espera a sus hijos), Esperándote (preguntas, aprobaciones, secretos o enlaces pendientes; late si hay alguno), En pausa, Hecho y Error. En escritorio y tableta, clic en uno para ver solo esa columna (se pueden sumar varios); en el kanban en móvil son las pestañas.
+- **Chips de proyecto** con su color y cuántos threads tiene; clic para filtrar.
+- **Kanban por estado** con tarjetas compactas: icono de tipo (orquestador, thread, hijo o subagente; el tooltip dice de quién es hijo), título en una línea, franja del color del estado, punto que late si trabaja, campana si te espera, chip de modelo con el color del proveedor, punto de color del proyecto, hijos (verde si alguno está activo), PR y tiempo desde la última actividad. Lo demás sale en tooltips o en el detalle.
+- **Orden y familias**: en cada columna, primero lo que te espera y luego lo más reciente. Los hijos que están en la misma columna que su padre van anidados debajo y se pliegan con su contador; en Pausa, Hecho y Error salen plegados por defecto. El orden es estable: lo que entra en una columna aparece arriba y lo que ya estaba no se mueve con cada actualización. Las columnas vacías quedan como una tira estrecha. Al pasar el ratón por una tarjeta se resalta su familia.
+- **Detalle** (clic en una tarjeta o en la cabecera de una ficha): cajón lateral (a pantalla completa en móvil) con estado, modelo, proyecto, papel en la organización (ámbito, si está en el mapa, fecha de su fichero de estado), avisos, tareas programadas, qué está haciendo, «Abrir en T3», padre e hijos navegables (los archivados, plegados), cronología de mensajes y herramientas (40 por página, se refresca sola) y «Más datos» con ids, rutas y fechas.
+- **Ajustes** (icono de controles): proveedor, tipo, solo activos, ver archivados y tamaño de letra. La búsqueda está en la barra (`/` la enfoca). Todo se recuerda en el navegador.
+- **Responsive**: escritorio con columnas lado a lado; tableta con columnas que se desplazan con scroll-snap; móvil (desde 390 px) con una columna cada vez y sin scroll horizontal de página.
+- Modo claro, oscuro o automático. Con «reducir movimiento» del sistema no hay animaciones.
+- Punto de conexión junto al título (verde: en vivo; ámbar: reconectando; rojo: fuente no disponible) y aviso si T3 está cerrado.
 
 ## Fuente de datos: la base de datos de T3 en solo lectura
 
@@ -43,9 +52,16 @@ Se evaluaron dos opciones:
 
 El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y `derivePendingBackgroundWork` de su bundle): run activo, último run «presentado» y trabajo en segundo plano que lo mantiene en `waiting`. Verificado el 2026-11-23: los 51 threads no archivados dieron el mismo estado que `t3_thread_list` uno a uno.
 
-Garantías de solo lectura: conexión `SQLITE_OPEN_READONLY` + `PRAGMA query_only`, sin `immutable` (la BD está en WAL), consultas cortas en autocommit para no frenar los checkpoints de T3, y ninguna escritura en `~/.t3` ni en `~/.claude`. Solo se leen además `server-runtime.json` (únicamente el `pid`, para saber si T3 está abierto) y `environment-id` (para los enlaces `t3-thread://`).
+Garantías de solo lectura: conexión `SQLITE_OPEN_READONLY` + `PRAGMA query_only`, sin `immutable` (la BD está en WAL), consultas cortas en autocommit para no frenar los checkpoints de T3, y ninguna escritura en `~/.t3`, `~/.claude` ni `~/.agentes`. Solo se leen además `server-runtime.json` (únicamente el `pid`, para saber si T3 está abierto) y `environment-id` (para los enlaces `t3-thread://`); de `~/.agentes`, solo `general.md` y la fecha de los ficheros de estado.
 
 No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen sus propios threads en T3 con sus ítems.
+
+### Organización de los agentes
+
+- **Mapa** `~/.agentes/orquestadores/general.md`, en solo lectura y releído solo cuando cambia. El lector es tolerante: busca la sección «Mapa…» (o todo el fichero si no la hay) y acepta filas de tabla `| ámbito | id (notas) |` con columnas extra o viñetas `- ámbito: id`; una fila cuyo ámbito dice «supervisor» o «no orquesta» es el Supervisor. Si el fichero no existe o no se entiende, sale un aviso y los orquestadores se detectan por el título «Orquestador · X» (y el Supervisor por el título «Supervisor»).
+- **Ficheros de estado** `~/.agentes/orquestadores/<ámbito>.md` y `~/.agentes/supervisor/estado.md`: solo se mira la fecha de modificación (para «Estado: hace 2 h» y el aviso de que falta). Su contenido no se lee: el formato de pendientes cambia de un fichero a otro («Pendientes», «Pendiente de Pablo», «Abierto: lo que debe hacer Pablo», secciones con fecha), mezcla historia con lo vigente y lleva decisiones y lecciones que no son para un panel. Lo que espera a Pablo de verdad son las peticiones pendientes de T3, que ya salen en «Esperándote».
+- **Tareas programadas** de la tabla `scheduled_tasks` de T3: título, programación, thread, próxima y última ejecución. Nunca el prompt ni los datos de webhook.
+- **Pin, archivado, padres** y lo demás, de la misma base de T3.
 
 ## Seguridad y privacidad
 
@@ -73,6 +89,7 @@ src/data/source.ts     lector SQLite en solo lectura, huella de cambios, cronolo
 src/data/queries.ts    SQL
 src/data/model.ts      estado → columna, tipo de agente, árbol, resúmenes
 src/data/mask.ts       enmascarado de secretos
+src/data/org.ts        mapa de orquestadores, papeles y avisos de configuración
 public/                index.html, styles.css, app.js (sin dependencias)
 test/                  tests con fixtures inventadas (node --test)
 ```

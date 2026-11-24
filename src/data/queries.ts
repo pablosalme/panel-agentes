@@ -172,3 +172,13 @@ WHERE i.thread_id = ? AND i.ordinal < ? AND i.type NOT IN ('checkpoint')
 ORDER BY i.ordinal DESC
 LIMIT ?
 `;
+
+/**
+ * Tareas programadas. Solo columnas inocuas: nunca el prompt ni los datos de webhook
+ * (webhook_token, webhook_secret), que pueden ser secretos.
+ */
+export const SCHEDULED_SQL = `
+SELECT task_id, title, enabled, thread_id, project_id, schedule_json, next_run_at, last_run_at, last_run_status
+FROM scheduled_tasks
+ORDER BY title
+`;

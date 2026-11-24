@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,6 +25,9 @@ CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY K
   updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT NOT NULL,
   status TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE scheduled_tasks (task_id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, enabled INTEGER NOT NULL,
+  schedule_json TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT, next_run_at TEXT, last_run_at TEXT, last_run_status TEXT NOT NULL,
+  webhook_token TEXT, webhook_secret TEXT);
 CREATE TABLE projection_thread_pull_requests (thread_id TEXT NOT NULL, host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL,
   url TEXT NOT NULL, source TEXT NOT NULL, linked_at TEXT NOT NULL, snapshot_json TEXT, stack_json TEXT, PRIMARY KEY (thread_id, host, repository, number));
 `;
@@ -43,6 +46,7 @@ function thread(id: string, title: string, payload: Record<string, unknown>, ext
 }
 
 let dir = "";
+let agentesDir = "";
 let dbPath = "";
 let writer: DatabaseSync;
 
@@ -60,6 +64,7 @@ function seed(db: DatabaseSync) {
     thread("viejo", "Thread archivado", {}, { archived: true }),
     thread("borrado", "Thread borrado", {}, { deleted: true }),
     thread("roto", "Thread que falló", {}),
+    thread("mcp:launch:0001aa", "Orquestador · otro", { pinnedAt: T0 }),
   ];
   for (const t of threads) insertThread.run(t.id, t.title, t.provider, T0, T0, t.archived, t.deleted, t.payload, t.provider);
 
@@ -76,6 +81,10 @@ function seed(db: DatabaseSync) {
   item.run("i3", "hijo-1", "r-h1-1", 2, "checkpoint", "completed", "2030-05-01T09:02:00.000Z", JSON.stringify({}));
   item.run("i4", "roto", "r-roto-1", 1, "error", "failed", T0, JSON.stringify({ failure: { message: "Algo salió mal" } }));
 
+  db.prepare("INSERT INTO scheduled_tasks VALUES ('st1', 'Revisión falsa', 'PROMPT-PRIVADO', 1, ?, 'p1', 'orq', ?, NULL, 'pending', 'TOKEN-FALSO', 'SECRETO-FALSO')").run(
+    JSON.stringify({ type: "fixed_time", timeOfDay: "21:00" }),
+    "2030-05-01T19:00:00.000Z",
+  );
   db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('q1', 'hijo-2', 'n', NULL, 'user_input', 'pending', ?, NULL, '{}')").run(T0);
   db.prepare("INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('hijo-1', 2)").run();
   db.prepare(
@@ -91,6 +100,13 @@ describe("T3Source (BD inventada en WAL)", () => {
     writer.exec("PRAGMA journal_mode = WAL;");
     seed(writer);
     process.env.T3_DB = dbPath;
+    agentesDir = join(dir, "agentes");
+    mkdirSync(join(agentesDir, "orquestadores"), { recursive: true });
+    writeFileSync(
+      join(agentesDir, "orquestadores", "general.md"),
+      "# Orquestador · falso\n\n## Mapa\n\n| Ámbito | Thread id |\n|---|---|\n| otro | mcp:launch:0001aa (nota) |\n| perdido | mcp:0000dead0000 |\n",
+    );
+    writeFileSync(join(agentesDir, "orquestadores", "otro.md"), "# estado inventado\n");
   });
 
   after(() => {
@@ -130,6 +146,44 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.equal(byId.get("sub-1")?.column, "hecho");
     assert.equal(byId.get("roto")?.column, "error");
     assert.equal(byId.get("roto")?.lastError, "Algo salió mal");
+  });
+
+  it("cruza los threads con el mapa de orquestadores", () => {
+    const source = new T3Source(dir, agentesDir);
+    const snap = source.snapshot();
+    source.close();
+    assert.equal(snap.org.map.ok, true);
+    assert.deepEqual(
+      snap.org.nodes.map((n) => [n.threadId, n.scope, n.inMap]),
+      [
+        ["mcp:launch:0001aa", "otro", true],
+        ["orq", "falso", false],
+      ],
+    );
+    assert.ok(snap.org.nodes[0].stateUpdatedAt, "mira la fecha del fichero de estado");
+    const kinds = snap.org.warnings.map((w) => w.kind).sort();
+    assert.deepEqual(kinds, ["map_missing", "not_in_map"]);
+  });
+
+  it("sin mapa detecta orquestadores por el título", () => {
+    const source = new T3Source(dir, join(dir, "no-hay-agentes"));
+    const snap = source.snapshot();
+    source.close();
+    assert.equal(snap.org.map.ok, false);
+    assert.deepEqual(snap.org.nodes.map((n) => n.threadId).sort(), ["mcp:launch:0001aa", "orq"]);
+    assert.equal(snap.org.warnings[0].kind, "map_unreadable");
+    assert.ok(!snap.org.warnings.some((w) => w.kind === "no_state_file"), "sin carpeta de estado no se avisa de ficheros");
+  });
+
+  it("lee las tareas programadas sin prompt ni datos de webhook", () => {
+    const source = new T3Source(dir, agentesDir);
+    const snap = source.snapshot();
+    source.close();
+    assert.equal(snap.org.scheduled.length, 1);
+    assert.equal(snap.org.scheduled[0].schedule, "cada día 21:00");
+    assert.equal(snap.org.scheduled[0].threadId, "orq");
+    const json = JSON.stringify(snap);
+    for (const secret of ["PROMPT-PRIVADO", "TOKEN-FALSO", "SECRETO-FALSO"]) assert.ok(!json.includes(secret), `no sale ${secret}`);
   });
 
   it("es de solo lectura: no puede escribir", () => {

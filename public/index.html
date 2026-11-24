@@ -2,7 +2,7 @@
 <html lang="es" data-theme="auto">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Panel de agentes</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -39,71 +39,76 @@
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="10" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-board" viewBox="0 0 24 24"><rect x="3.5" y="4" width="4.5" height="16" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="9.8" y="4" width="4.5" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="16" y="4" width="4.5" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-tree" viewBox="0 0 24 24"><rect x="3" y="3.5" width="7" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13" y="10" width="8" height="4.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13" y="16.5" width="8" height="4.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6.5 8.5v10.3H13M6.5 12.3H13" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-pin-off" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/></symbol>
   </svg>
 
-  <header class="topbar">
-    <div class="brand">
-      <svg class="ico brand-ico" aria-hidden="true"><use href="#i-orquestador"/></svg>
-      <h1>Panel de agentes</h1>
-    </div>
-    <div class="status-group">
-      <div class="conn" id="conn" data-state="connecting" role="status" aria-live="polite">
-        <span class="conn-dot"></span><span id="conn-text">Conectando…</span>
+  <header class="top" id="top">
+    <div class="bar">
+      <div class="brand" title="Panel de agentes de T3 Code">
+        <svg class="ico" aria-hidden="true"><use href="#i-orquestador"/></svg>
+        <h1>Agentes</h1>
+        <span class="conn" id="conn" data-state="connecting" role="status" aria-live="polite" title="Conectando…"><span class="sr" id="conn-text">Conectando…</span></span>
       </div>
-      <div class="updated" id="updated" title="">Sin datos aún</div>
-    </div>
-    <nav class="views" aria-label="Vista">
-      <button type="button" class="seg" data-view="kanban" aria-pressed="true">Kanban</button>
-      <button type="button" class="seg" data-view="tree" aria-pressed="false">Árbol</button>
-    </nav>
-    <div class="tools">
-      <button type="button" class="icon-btn" id="font-down" title="Letra más pequeña" aria-label="Letra más pequeña">A−</button>
-      <button type="button" class="icon-btn" id="font-up" title="Letra más grande" aria-label="Letra más grande">A+</button>
+      <label class="search" title="Buscar (/)">
+        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="f-text" type="search" aria-label="Buscar" placeholder="Buscar" autocomplete="off">
+      </label>
+      <fieldset class="views" aria-label="Vista">
+        <button type="button" class="seg" data-view="mapa" aria-pressed="true" title="Mapa de orquestadores" aria-label="Mapa de orquestadores"><svg class="ico" aria-hidden="true"><use href="#i-map"/></svg></button>
+        <button type="button" class="seg" data-view="kanban" aria-pressed="false" title="Kanban por estado" aria-label="Kanban por estado"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg></button>
+      </fieldset>
+      <div class="menu-wrap">
+        <button type="button" class="icon-btn" id="menu-btn" title="Filtros y ajustes" aria-label="Filtros y ajustes" aria-expanded="false" aria-controls="menu"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="badge-dot" id="menu-dot" hidden></span></button>
+        <div class="menu" id="menu" hidden>
+          <label class="field"><span>Proveedor</span><select id="f-provider"><option value="">Todos</option></select></label>
+          <label class="field"><span>Tipo</span>
+            <select id="f-kind">
+              <option value="">Todos</option>
+              <option value="orquestador">Orquestadores</option>
+              <option value="principal">Threads principales</option>
+              <option value="hijo">Hijos delegados</option>
+              <option value="subagente">Subagentes</option>
+            </select>
+          </label>
+          <label class="switch"><input id="f-active" type="checkbox"><span>Solo activos</span></label>
+          <label class="switch"><input id="f-archived" type="checkbox"><span>Ver archivados</span></label>
+          <div class="field"><span>Tamaño</span>
+            <div class="stepper">
+              <button type="button" class="icon-btn" id="font-down" title="Más pequeño" aria-label="Letra más pequeña">A−</button>
+              <button type="button" class="icon-btn" id="font-up" title="Más grande" aria-label="Letra más grande">A+</button>
+            </div>
+          </div>
+          <p class="menu-foot" id="updated">Sin datos aún</p>
+        </div>
+      </div>
       <button type="button" class="icon-btn" id="theme" title="Tema" aria-label="Cambiar tema"><svg class="ico" aria-hidden="true"><use href="#i-auto"/></svg></button>
     </div>
+    <nav class="stats" id="stats" aria-label="Estados"></nav>
   </header>
 
   <div class="banner" id="banner" hidden></div>
 
-  <section class="filters" aria-label="Filtros">
-    <div class="search">
-      <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="f-text" type="search" aria-label="Buscar" placeholder="Buscar título, proyecto, modelo, actividad…" autocomplete="off">
-    </div>
-    <select id="f-project" aria-label="Proyecto"><option value="">Todos los proyectos</option></select>
-    <select id="f-provider" aria-label="Proveedor"><option value="">Todos los proveedores</option></select>
-    <select id="f-kind" aria-label="Tipo">
-      <option value="">Todos los tipos</option>
-      <option value="orquestador">Orquestadores</option>
-      <option value="principal">Threads principales</option>
-      <option value="hijo">Hijos delegados</option>
-      <option value="subagente">Subagentes nativos</option>
-    </select>
-    <label class="toggle"><input id="f-active" type="checkbox"><span>Solo activos</span></label>
-    <label class="toggle"><input id="f-archived" type="checkbox"><span>Archivados</span></label>
-    <label class="toggle"><input id="f-compact" type="checkbox"><span>Compacto</span></label>
-    <select id="f-links" aria-label="Conectores">
-      <option value="all">Conectores: todos</option>
-      <option value="focus">Conectores: al señalar</option>
-      <option value="none">Conectores: ninguno</option>
-    </select>
-    <div class="summary" id="summary"></div>
-  </section>
+  <nav class="projects" id="projects" aria-label="Proyectos"></nav>
 
   <main id="main">
-    <div class="board-wrap" id="board-wrap">
-      <div class="board" id="board">
-        <svg class="links" id="links" aria-hidden="true">
-        </svg>
-      </div>
-    </div>
-    <div class="tree-view" id="tree" hidden></div>
+    <div class="board" id="board"></div>
+    <div class="org" id="org" hidden></div>
   </main>
 
+  <div class="scrim" id="scrim" hidden></div>
   <aside class="detail" id="detail" aria-hidden="true" aria-label="Detalle del agente">
     <div class="detail-inner" id="detail-inner"></div>
   </aside>
-
-  <footer class="legend" id="legend"></footer>
 </body>
 </html>

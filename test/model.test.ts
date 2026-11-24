@@ -234,6 +234,9 @@ describe("buildTree", () => {
   it("un hijo cuyo padre no existe queda como raíz", () => {
     const byId = new Map(agents().map((a) => [a.id, a]));
     assert.equal(byId.get("huerfano")?.parentId, null);
+    assert.equal(byId.get("huerfano")?.orphan, true, "se marca como hijo suelto");
+    assert.equal(byId.get("suelto")?.orphan, false, "un thread de nivel superior no es huérfano");
+    assert.equal(byId.get("h1")?.orphan, false);
   });
 
   it("la familia incluye ancestros y descendientes, no a los hermanos ajenos", () => {

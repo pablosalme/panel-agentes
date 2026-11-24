@@ -46,6 +46,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 let current: Snapshot = source.snapshot();
 let serialized = new Map<string, string>(current.agents.map((a) => [a.id, JSON.stringify(a)]));
+let orgJson = JSON.stringify(current.org);
 let lastFingerprint = "";
 let lastBuild = Date.now();
 const clients = new Set<ServerResponse>();
@@ -69,6 +70,9 @@ function rebuild(): void {
     if (serialized.get(agent.id) !== json) upserts.push(agent);
   }
   const removes = next.source.ok ? [...serialized.keys()].filter((id) => !nextSerialized.has(id)) : [];
+  const nextOrgJson = next.source.ok ? JSON.stringify(next.org) : orgJson;
+  const orgChanged = nextOrgJson !== orgJson;
+  orgJson = nextOrgJson;
   const sourceChanged =
     next.source.ok !== current.source.ok ||
     next.source.error !== current.source.error ||
@@ -79,8 +83,8 @@ function rebuild(): void {
   } else {
     current = { ...current, generatedAt: next.generatedAt, source: next.source };
   }
-  if (upserts.length || removes.length || sourceChanged) {
-    broadcast("patch", { generatedAt: current.generatedAt, source: current.source, upserts, removes });
+  if (upserts.length || removes.length || sourceChanged || orgChanged) {
+    broadcast("patch", { generatedAt: current.generatedAt, source: current.source, upserts, removes, ...(orgChanged ? { org: current.org } : {}) });
   } else {
     broadcast("tick", { generatedAt: next.generatedAt, source: current.source });
   }

@@ -3,10 +3,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { buildTree, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
-import { THREADS_SQL, TIMELINE_SQL } from "./queries.ts";
-import type { Snapshot, SourceState, ThreadRow, TimelineItem } from "./types.ts";
+import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
+import { SCHEDULED_SQL, THREADS_SQL, TIMELINE_SQL } from "./queries.ts";
+import type { MapRead, OrgRole, ScheduledTask, Snapshot, SourceState, ThreadRow, TimelineItem } from "./types.ts";
 
 export const DEFAULT_USERDATA = join(homedir(), ".t3", "userdata");
+/** Carpeta de reglas y estado de los agentes. Configurable con PANEL_AGENTES_DIR. */
+export const DEFAULT_AGENTES_DIR = join(homedir(), ".agentes");
 
 /**
  * Lector de la base de datos de T3 Code en SOLO LECTURA.
@@ -25,11 +28,74 @@ export class T3Source {
   private timelineStmt: StatementSync | null = null;
   private versionStmt: StatementSync | null = null;
   private lastError: string | null = null;
+  readonly agentesDir: string;
+  readonly mapPath: string;
+  private mapCache: { key: string; read: MapRead } | null = null;
 
-  constructor(userdataDir = process.env.T3_USERDATA ?? DEFAULT_USERDATA) {
+  constructor(userdataDir = process.env.T3_USERDATA ?? DEFAULT_USERDATA, agentesDir = process.env.PANEL_AGENTES_DIR ?? DEFAULT_AGENTES_DIR) {
     this.dbPath = process.env.T3_DB ?? join(userdataDir, "statev2.sqlite");
     this.runtimePath = join(userdataDir, "server-runtime.json");
     this.environmentPath = join(userdataDir, "environment-id");
+    this.agentesDir = agentesDir;
+    this.mapPath = join(agentesDir, "orquestadores", "general.md");
+  }
+
+  /** Mapa de orquestadores de general.md, en solo lectura y releído solo si cambia el fichero. */
+  readMap(): MapRead {
+    let key = "";
+    try {
+      const st = statSync(this.mapPath);
+      key = `${st.size}:${st.mtimeMs}`;
+      if (this.mapCache?.key === key) return this.mapCache.read;
+      if (st.size > 2_000_000) throw new Error("fichero demasiado grande");
+      const entries = parseMap(readFileSync(this.mapPath, "utf8"));
+      const read: MapRead = entries.length
+        ? { ok: true, path: this.mapPath, error: null, entries }
+        : { ok: false, path: this.mapPath, error: "no se encontró ninguna fila ámbito → thread", entries: [] };
+      this.mapCache = { key, read };
+      return read;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const message = code === "ENOENT" ? "no existe" : error instanceof Error ? error.message : String(error);
+      const read: MapRead = { ok: false, path: this.mapPath, error: message, entries: [] };
+      this.mapCache = { key, read };
+      return read;
+    }
+  }
+
+  /**
+   * Fecha del fichero de estado de un orquestador (solo `stat`, no se lee el contenido).
+   * Prueba `orquestadores/<ámbito con - en vez de />.md`, el último tramo del ámbito y el
+   * ámbito del título; el Supervisor tiene el suyo en `supervisor/estado.md`.
+   */
+  stateDate(scope: string, role: OrgRole, fromTitle: string | null): string | null | undefined {
+    try {
+      statSync(join(this.agentesDir, "orquestadores"));
+    } catch {
+      return undefined;
+    }
+    const slug = (s: string) => s.trim().toLowerCase().replace(/\//g, "-").replace(/[^a-z0-9._-]+/g, "-");
+    const candidates =
+      role === "supervisor"
+        ? [join(this.agentesDir, "supervisor", "estado.md")]
+        : [scope, scope.split("/").pop() ?? scope, fromTitle ?? ""].filter(Boolean).map((s) => join(this.agentesDir, "orquestadores", `${slug(s)}.md`));
+    for (const file of candidates) {
+      try {
+        return statSync(file).mtime.toISOString();
+      } catch {
+        // siguiente candidato
+      }
+    }
+    return null;
+  }
+
+  /** Tareas programadas; si la tabla no existe (otra versión de T3), lista vacía. */
+  private scheduled(db: DatabaseSync): ScheduledTask[] {
+    try {
+      return (db.prepare(SCHEDULED_SQL).all() as unknown as ScheduledRow[]).map(scheduledTask);
+    } catch {
+      return [];
+    }
   }
 
   private open(): DatabaseSync {
@@ -74,7 +140,14 @@ export class T3Source {
       } catch {
         wal = "-";
       }
-      return `${version}|${wal}`;
+      let map = "-";
+      try {
+        const st = statSync(this.mapPath);
+        map = `${st.size}:${st.mtimeMs}`;
+      } catch {
+        // sin mapa: se detecta por título
+      }
+      return `${version}|${wal}|${map}`;
     } catch (error) {
       return this.fail(error);
     }
@@ -121,12 +194,18 @@ export class T3Source {
       const rows = this.threadsStmt?.all() as unknown as ThreadRow[];
       const nowMs = Date.now();
       const agents = buildTree(rows.map((row) => rowToAgent(row, nowMs)));
+      const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
       this.lastError = null;
-      return { generatedAt: new Date().toISOString(), source: this.state(true), agents };
+      return { generatedAt: new Date().toISOString(), source: this.state(true), agents, org };
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
       this.close();
-      return { generatedAt: new Date().toISOString(), source: this.state(false), agents: [] };
+      return {
+        generatedAt: new Date().toISOString(),
+        source: this.state(false),
+        agents: [],
+        org: { map: { ok: false, error: null, entries: 0 }, nodes: [], warnings: [], scheduled: [] },
+      };
     }
   }
 

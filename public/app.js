@@ -1,36 +1,31 @@
 // @ts-check
 /**
- * Panel de agentes: cliente. Recibe el estado por SSE (/api/events) y pinta el kanban,
- * los conectores padre-hijo, la vista de árbol y el detalle lateral. Solo lectura.
+ * Panel de agentes: cliente. Recibe el estado por SSE (/api/events) y pinta los contadores,
+ * el kanban agrupado por familias, la vista de árbol y el cajón de detalle. Solo lectura.
  *
  * @typedef {import("../src/data/types.ts").Agent} Agent
  * @typedef {import("../src/data/types.ts").Snapshot} Snapshot
  * @typedef {import("../src/data/types.ts").SourceState} SourceState
  * @typedef {import("../src/data/types.ts").TimelineItem} TimelineItem
  * @typedef {import("../src/data/types.ts").Column} Column
+ * @typedef {import("../src/data/types.ts").Org} Org
+ * @typedef {import("../src/data/types.ts").OrgNode} OrgNode
  */
 
 // ---------- constantes ----------
 
-/** @type {{ id: Column, title: string, hint: string }[]} */
+/** @type {{ id: Column, title: string, short: string }[]} */
 const COLUMNS = [
-  { id: "cola", title: "En cola / arrancando", hint: "Preparándose para empezar" },
-  { id: "trabajando", title: "Trabajando", hint: "En marcha o esperando a sus hijos" },
-  { id: "esperandote", title: "Esperándote", hint: "Preguntas o aprobaciones para ti" },
-  { id: "pausa", title: "En pausa / idle", hint: "Sin trabajo en curso" },
-  { id: "hecho", title: "Hecho", hint: "Último turno completado" },
-  { id: "error", title: "Error / cancelado", hint: "Fallaron o se cancelaron" },
+  { id: "cola", title: "En cola", short: "Cola" },
+  { id: "trabajando", title: "Trabajando", short: "En curso" },
+  { id: "esperandote", title: "Esperándote", short: "Para ti" },
+  { id: "pausa", title: "En pausa", short: "Pausa" },
+  { id: "hecho", title: "Hecho", short: "Hecho" },
+  { id: "error", title: "Error", short: "Error" },
 ];
 
-/** @type {Record<string, string>} */
-const COLUMN_COLOR = {
-  cola: "var(--c-cola)",
-  trabajando: "var(--c-trabajando)",
-  esperandote: "var(--c-esperandote)",
-  pausa: "var(--c-pausa)",
-  hecho: "var(--c-hecho)",
-  error: "var(--c-error)",
-};
+/** Columnas cuyas familias salen plegadas mientras no digas lo contrario. */
+const FOLDED_BY_DEFAULT = new Set(["pausa", "hecho", "error"]);
 
 /** @type {Record<string, string>} */
 const STATUS_LABEL = {
@@ -59,17 +54,42 @@ const PROVIDERS = {
   opencode: { label: "OpenCode", color: "#CA8A04" },
 };
 const EXTRA_COLORS = ["#14B8A6", "#EC4899", "#84CC16", "#F97316", "#06B6D4", "#E11D48"];
+const PROJECT_COLORS = ["#6366F1", "#0EA5E9", "#14B8A6", "#22C55E", "#EAB308", "#F97316", "#EF4444", "#EC4899", "#A855F7", "#64748B", "#84CC16", "#06B6D4"];
 
 const LIVE = new Set(["queued", "preparing", "starting", "running", "waiting"]);
 const TIMELINE_PAGE = 40;
 
+/** @param {string} s */
+function hash(s) {
+  let n = 0;
+  for (const ch of s) n = (n * 31 + ch.charCodeAt(0)) >>> 0;
+  return n;
+}
+
 /** @param {string} id */
 function providerInfo(id) {
-  const known = PROVIDERS[id];
-  if (known) return known;
-  let hash = 0;
-  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return { label: id, color: EXTRA_COLORS[hash % EXTRA_COLORS.length] };
+  return PROVIDERS[id] ?? { label: id, color: EXTRA_COLORS[hash(id) % EXTRA_COLORS.length] };
+}
+
+/** @param {string} id */
+function projectColor(id) {
+  return PROJECT_COLORS[hash(id) % PROJECT_COLORS.length];
+}
+
+/** «claude-opus-5-5» → «Opus 5.5»; el resto se deja casi igual. @param {string | null} model */
+function shortModel(model) {
+  if (!model) return "";
+  const parts = model.replace(/^claude-/, "").split("-");
+  if (/^(opus|sonnet|haiku|fable)$/.test(parts[0])) {
+    const nums = parts.slice(1).filter((p) => /^\d+$/.test(p));
+    return `${parts[0][0].toUpperCase()}${parts[0].slice(1)}${nums.length ? ` ${nums.join(".")}` : ""}`;
+  }
+  return model.replace(/^gpt-/i, "GPT-");
+}
+
+/** @param {number} n @param {string} one @param {string} many */
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 // ---------- estado ----------
@@ -79,6 +99,8 @@ const store = {
   agents: new Map(),
   /** @type {SourceState | null} */
   source: null,
+  /** @type {Org | null} */
+  org: null,
   generatedAt: "",
   lastChangeAt: 0,
   lastCheckAt: 0,
@@ -88,7 +110,8 @@ const store = {
   selected: null,
   /** @type {string | null} */
   hover: null,
-  view: "kanban",
+  view: "mapa",
+  rendered: false,
 };
 
 const prefs = loadPrefs();
@@ -101,15 +124,32 @@ function loadPrefs() {
     kind: "",
     active: false,
     archived: false,
-    compact: false,
-    links: "all",
     theme: "auto",
     scale: 1,
-    view: "kanban",
+    /** Versión de las preferencias: la 2 trae el mapa como vista por defecto. */
+    v: 2,
+    view: "mapa",
+    /** Avisos de configuración desplegados. */
+    warnOpen: true,
+    /** Filtro por estado en escritorio y tableta (vacío = todos). @type {string[]} */
+    cols: [],
+    /** Columna visible en móvil. */
+    tab: "trabajando",
+    /** Familias plegadas o desplegadas a mano. @type {Record<string, boolean>} */
+    folded: {},
   };
   try {
     const saved = JSON.parse(localStorage.getItem("panel-agentes") ?? "{}");
-    return { ...defaults, ...saved, text: "" };
+    const out = { ...defaults, ...saved, text: "" };
+    if (saved.v !== 2) {
+      out.view = "mapa";
+      out.v = 2;
+    }
+    if (!Array.isArray(out.cols)) out.cols = [];
+    if (!out.folded || typeof out.folded !== "object") out.folded = {};
+    if (!COLUMNS.some((c) => c.id === out.tab)) out.tab = "trabajando";
+    if (out.view !== "kanban" && out.view !== "mapa") out.view = "mapa";
+    return out;
   } catch {
     return defaults;
   }
@@ -118,11 +158,19 @@ function loadPrefs() {
 function savePrefs() {
   try {
     const { text: _text, ...rest } = prefs;
+    if (store.agents.size) {
+      rest.folded = Object.fromEntries(Object.entries(rest.folded).filter(([id]) => store.agents.has(id)));
+    }
     localStorage.setItem("panel-agentes", JSON.stringify(rest));
   } catch {
     // sin almacenamiento: no pasa nada
   }
 }
+
+const mqMobile = matchMedia("(max-width: 639px)");
+const mqDesktop = matchMedia("(min-width: 1100px)");
+const mqHover = matchMedia("(hover: hover)");
+const mqReduce = matchMedia("(prefers-reduced-motion: reduce)");
 
 // ---------- utilidades DOM ----------
 
@@ -132,8 +180,8 @@ function savePrefs() {
  */
 function $(sel) {
   const el = document.querySelector(sel);
-  if (!(el instanceof HTMLElement) && !(el instanceof SVGElement)) throw new Error(`Falta ${sel}`);
-  return /** @type {HTMLElement} */ (el);
+  if (!(el instanceof HTMLElement)) throw new Error(`Falta ${sel}`);
+  return el;
 }
 
 /**
@@ -148,7 +196,6 @@ function h(tag, attrs = {}, children = []) {
   for (const [key, value] of Object.entries(attrs)) {
     if (value === undefined || value === null || value === false) continue;
     if (key === "class") el.className = value;
-    else if (key === "text") el.textContent = value;
     else if (key === "style") for (const [p, v] of Object.entries(value)) el.style.setProperty(p, String(v));
     else if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
     else el.setAttribute(key, value === true ? "" : String(value));
@@ -174,43 +221,50 @@ function icon(name, cls = "ico") {
 }
 
 /**
- * Quita los huecos (null, false…) de una lista de hijos.
- * @param {(Node | string | null | undefined | false)[]} list
- * @returns {(Node | string)[]}
+ * Deja dentro de `parent` exactamente `els`, en ese orden, moviendo solo lo necesario
+ * (así no se pierde el foco ni saltan las tarjetas que no cambian).
+ * @param {HTMLElement} parent @param {HTMLElement[]} els
  */
-function present(list) {
-  return /** @type {(Node | string)[]} */ (list.filter((x) => x !== null && x !== undefined && x !== false));
+function placeChildren(parent, els) {
+  /** @type {Element | null} */
+  let prev = null;
+  for (const el of els) {
+    /** @type {Element | null} */
+    const expected = prev ? prev.nextElementSibling : parent.firstElementChild;
+    if (expected !== el) {
+      if (prev) prev.after(el);
+      else parent.prepend(el);
+    }
+    prev = el;
+  }
+  /** @type {Element | null} */
+  let extra = prev ? prev.nextElementSibling : parent.firstElementChild;
+  while (extra) {
+    const next = extra.nextElementSibling;
+    extra.remove();
+    extra = next;
+  }
 }
 
 // ---------- tiempo ----------
 
-/** @param {number} ms */
-function duration(ms) {
+/** «45 s», «3 min», «2 h», «4 d». @param {number} ms */
+function short(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 10) return "ahora";
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m} min`;
   const hrs = Math.floor(m / 60);
-  if (hrs < 24) return m % 60 ? `${hrs} h ${m % 60} min` : `${hrs} h`;
-  const d = Math.floor(hrs / 24);
-  return hrs % 24 ? `${d} d ${hrs % 24} h` : `${d} d`;
+  if (hrs < 24) return `${hrs} h`;
+  return `${Math.floor(hrs / 24)} d`;
 }
 
 /** @param {string | number | null | undefined} iso */
 function ago(iso) {
   if (!iso) return "—";
   const t = typeof iso === "number" ? iso : Date.parse(iso);
-  if (!Number.isFinite(t)) return "—";
-  const diff = Date.now() - t;
-  if (diff < 3000) return "ahora";
-  return `hace ${duration(diff)}`;
-}
-
-/** @param {string | null | undefined} iso */
-function since(iso) {
-  if (!iso) return "—";
-  const t = Date.parse(iso);
-  return Number.isFinite(t) ? duration(Date.now() - t) : "—";
+  return Number.isFinite(t) ? short(Date.now() - t) : "—";
 }
 
 /** @param {string | null | undefined} iso */
@@ -219,7 +273,7 @@ function clock(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   const sameDay = d.toDateString() === new Date().toDateString();
-  const time = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const time = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
   return sameDay ? time : `${d.toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit" })} ${time}`;
 }
 
@@ -228,10 +282,11 @@ function fullDate(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return `${d.toLocaleString("es-ES")} (${ago(iso)})`;
+  const rel = ago(iso);
+  return `${d.toLocaleString("es-ES")} (${rel === "ahora" ? "ahora" : `hace ${rel}`})`;
 }
 
-// ---------- filtros y orden ----------
+// ---------- filtros y familias ----------
 
 /** @param {Agent} a */
 function isActive(a) {
@@ -256,7 +311,6 @@ function matches(a) {
 
 /** @param {Agent} a */
 function rootOf(a) {
-  /** @type {Agent} */
   let cur = a;
   const seen = new Set();
   while (cur.parentId && !seen.has(cur.id)) {
@@ -266,42 +320,6 @@ function rootOf(a) {
     cur = parent;
   }
   return cur;
-}
-
-/** @param {Agent} a */
-function depthOf(a) {
-  let depth = 0;
-  let cur = a;
-  while (cur.parentId && depth < 20) {
-    const parent = store.agents.get(cur.parentId);
-    if (!parent) break;
-    cur = parent;
-    depth += 1;
-  }
-  return depth;
-}
-
-/**
- * Orden estable dentro de cada columna: lo que te espera arriba; luego las familias juntas
- * (la más reciente primero) y, dentro de la familia, por profundidad y antigüedad.
- * @param {Agent} a @param {Agent} b
- */
-function compareCards(a, b) {
-  const wa = a.waitingOnUser ? 0 : 1;
-  const wb = b.waitingOnUser ? 0 : 1;
-  if (wa !== wb) return wa - wb;
-  const ra = rootOf(a);
-  const rb = rootOf(b);
-  if (ra.id !== rb.id) {
-    const pa = ra.pinned ? 0 : 1;
-    const pb = rb.pinned ? 0 : 1;
-    if (pa !== pb) return pa - pb;
-    return rb.createdAt.localeCompare(ra.createdAt) || ra.id.localeCompare(rb.id);
-  }
-  const da = depthOf(a);
-  const db = depthOf(b);
-  if (da !== db) return da - db;
-  return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 }
 
 /** Familia (ancestros + descendientes) de un id. @param {string} id */
@@ -324,104 +342,99 @@ function family(id) {
   return out;
 }
 
-// ---------- piezas comunes ----------
-
-/** @param {Agent} a */
-function kindBadge(a) {
-  return h("span", { class: `kind kind-${a.kind}`, title: KIND_LABEL[a.kind] }, [icon(a.kind), KIND_LABEL[a.kind]]);
+/** @param {Agent} a @param {Column} col */
+function isFolded(a, col) {
+  const manual = prefs.folded[a.id];
+  return typeof manual === "boolean" ? manual : FOLDED_BY_DEFAULT.has(col);
 }
 
 /** @param {Agent} a */
-function statusPill(a) {
-  const label = a.waitingOnUser ? "Te espera" : STATUS_LABEL[a.status] ?? a.status;
-  const color = COLUMN_COLOR[a.column];
-  return h("span", { class: "status-pill", style: { "--st-color": color } }, [label]);
-}
-
-/** @param {Agent} a */
-function providerChip(a) {
-  const info = providerInfo(a.provider);
-  const label = a.model ? `${info.label} · ${a.model}` : info.label;
-  return h("span", { class: "chip provider", title: `Proveedor: ${a.providerInstanceId}`, style: { "--prov": info.color } }, [label]);
-}
-
-/** @param {Agent} a */
-function prChips(a) {
-  return a.pullRequests.map((pr) =>
-    h("a", { class: "chip pr", href: pr.url, target: "_blank", rel: "noopener noreferrer", title: `${pr.repository}#${pr.number}${pr.state ? ` (${pr.state})` : ""}`, onclick: (/** @type {Event} */ e) => e.stopPropagation() }, [
-      icon("pr"),
-      `#${pr.number}`,
-    ]),
-  );
-}
-
-/** @param {string} kind */
-function waitText(kind) {
-  return `Te espera: ${kind}`;
+function waitLabel(a) {
+  return a.waitingOnUser ? `Te espera: ${a.waitingOnUser.kind}` : "";
 }
 
 // ---------- tarjetas ----------
 
-/** @type {Map<string, HTMLElement>} */
-const cardEls = new Map();
-/** @type {Map<string, string>} */
-const cardKeys = new Map();
-
 /** @param {Agent} a */
-function cardKey(a) {
-  return JSON.stringify(a);
+function providerChip(a) {
+  const info = providerInfo(a.provider);
+  return h("span", { class: "chip", style: { "--prov": info.color }, title: `${info.label}${a.model ? ` · ${a.model}` : ""}` }, [shortModel(a.model) || info.label]);
 }
 
-/** @param {HTMLElement} el @param {Agent} a */
-function fillCard(el, a) {
-  const info = providerInfo(a.provider);
-  el.style.setProperty("--prov", info.color);
-  el.className = [
-    "card",
-    `st-${a.status}`,
-    a.waitingOnUser ? "waits-user" : "",
-    store.selected === a.id ? "selected" : "",
-    el.classList.contains("enter") ? "enter" : "",
-  ]
+/**
+ * Rellena una tarjeta compacta: tipo, título, estado y una línea de iconos.
+ * @param {HTMLElement} el @param {Agent} a @param {number} foldable hijos en la misma columna @param {boolean} folded
+ */
+function fillCard(el, a, foldable, folded) {
+  const keepEnter = el.classList.contains("enter");
+  el.className = ["card", `kind-${a.kind}`, a.waitingOnUser ? "waits-user" : "", a.archived ? "archived" : "", store.selected === a.id ? "selected" : "", keepEnter ? "enter" : ""]
     .filter(Boolean)
     .join(" ");
-  const live = LIVE.has(a.status);
-  const foot = [
-    h("span", { title: `Desde ${fullDate(a.statusSince)}` }, ["En estado ", h("b", { "data-since": a.statusSince }, [since(a.statusSince)])]),
-    h("span", { title: `Última actividad ${fullDate(a.lastActivityAt)}` }, ["Actividad ", h("b", { "data-ago": a.lastActivityAt }, [ago(a.lastActivityAt)])]),
-  ];
+  el.dataset.col = a.column;
+  el.setAttribute("aria-label", `${KIND_LABEL[a.kind]}: ${a.title}. ${a.waitingOnUser ? waitLabel(a) : STATUS_LABEL[a.status] ?? a.status}`);
+  const parent = a.parentId ? store.agents.get(a.parentId) : undefined;
+  const node = orgNode(a.id);
+  const roleLabel = node?.role === "supervisor" ? "Supervisor" : node?.role === "general" ? "Orquestador general" : KIND_LABEL[a.kind];
+  const kindTitle = `${roleLabel}${parent ? ` de «${parent.title}»` : ""}${a.orphan ? " (su padre ya no existe)" : ""}`;
+  const shownTitle = a.kind === "orquestador" ? a.title.replace(/^Orquestador\s*·\s*/u, "") : a.title;
+
+  const status = [];
+  if (a.waitingOnUser) status.push(h("span", { title: waitLabel(a) }, [icon("bell", "ico wait-ico")]));
+  else if (a.column === "trabajando") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
+  if (a.pinned) status.push(h("span", { title: "Fijado" }, [icon("pin", "ico pin-ico")]));
+
+  const meta = [providerChip(a), h("span", { class: "pdot", style: { "--proj": projectColor(a.projectId) }, title: `Proyecto: ${a.projectTitle}` })];
   if (a.childIds.length) {
-    foot.push(
-      h("span", { class: a.activeChildren ? "kids" : "", title: `${a.childIds.length} hijos en total` }, [
-        a.activeChildren ? `${a.activeChildren} hijo${a.activeChildren === 1 ? "" : "s"} activo${a.activeChildren === 1 ? "" : "s"}` : `${a.childIds.length} hijo${a.childIds.length === 1 ? "" : "s"}`,
-      ]),
-    );
+    const n = a.childIds.length;
+    const title = `${plural(n, "hijo", "hijos")}${a.activeChildren ? ` · ${plural(a.activeChildren, "activo", "activos")}` : ""}${foldable ? (folded ? " · clic para desplegar" : " · clic para plegar") : ""}`;
+    const content = [foldable ? icon("chevron") : null, icon("branch"), String(n)];
+    const cls = `m${a.activeChildren ? " kids-on" : ""}`;
+    if (foldable) {
+      meta.push(
+        h(
+          "button",
+          {
+            type: "button",
+            class: `toggle ${cls}`,
+            title,
+            "aria-label": title,
+            "aria-expanded": String(!folded),
+            onclick: (/** @type {Event} */ e) => {
+              e.stopPropagation();
+              prefs.folded[a.id] = !folded;
+              savePrefs();
+              render();
+            },
+          },
+          content,
+        ),
+      );
+    } else {
+      meta.push(h("span", { class: cls, title }, content));
+    }
   }
-  el.replaceChildren(...present([
-    h("div", { class: "card-top" }, [kindBadge(a), a.pinned ? h("span", { class: "pin", title: "Fijado" }, [icon("pin")]) : null, statusPill(a)]),
-    h("h3", { class: "card-title", title: a.title }, [a.title]),
-    a.waitingOnUser ? h("div", { class: "wait-alert" }, [icon("question"), waitText(a.waitingOnUser.kind)]) : null,
-    h("div", { class: "chips" }, [providerChip(a), h("span", { class: "chip", title: a.workspaceRoot ?? a.projectId }, [a.projectTitle]), ...prChips(a), a.archived ? h("span", { class: "chip" }, ["Archivado"]) : null]),
-    h("div", { class: `now${live ? " live" : ""}`, title: a.now?.text ?? "" }, [
-      icon(a.now?.icon ?? "dot"),
-      h("span", { class: "now-text" }, [a.status === "waiting" && a.pendingChildren ? `Esperando a ${a.pendingChildren} hijo${a.pendingChildren === 1 ? "" : "s"} · ${a.now?.text ?? ""}` : a.now?.text ?? "Sin actividad"]),
-    ]),
-    h("div", { class: "foot" }, foot),
-  ]));
+  if (a.pullRequests.length) {
+    meta.push(h("span", { class: "m pr", title: a.pullRequests.map((pr) => `${pr.repository}#${pr.number}${pr.state ? ` (${pr.state})` : ""}`).join("\n") }, [icon("pr"), String(a.pullRequests.length)]));
+  }
+  meta.push(h("span", { class: "m time", title: `Última actividad: ${fullDate(a.lastActivityAt)}`, "data-ago": a.lastActivityAt }, [ago(a.lastActivityAt)]));
+
+  el.replaceChildren(
+    h("span", { class: `k kind-${a.kind}${node?.role === "supervisor" ? " role-supervisor" : ""}`, title: kindTitle }, [icon(node?.role === "supervisor" ? "shield" : a.orphan ? "alert" : a.kind)]),
+    h("h3", { class: "t", title: a.title }, [shownTitle]),
+    h("span", { class: "st" }, status),
+    h("div", { class: "meta" }, meta),
+  );
 }
 
-/** @param {Agent} a */
-function createCard(a) {
-  const el = h("article", { tabindex: "0", "data-id": a.id, role: "button", "aria-label": a.title });
-  el.addEventListener("mouseenter", () => setHover(a.id));
-  el.addEventListener("mouseleave", () => setHover(null));
-  el.addEventListener("focus", () => setHover(a.id));
-  el.addEventListener("blur", () => setHover(null));
-  el.addEventListener("click", () => select(el.dataset.id ?? null));
+/** Tarjeta suelta (árbol y detalle), sin estado guardado. @param {Agent} a */
+function buildCard(a) {
+  const el = h("article", { tabindex: "0", role: "button", "data-id": a.id });
+  fillCard(el, a, 0, false);
+  el.addEventListener("click", () => select(a.id));
   el.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      select(el.dataset.id ?? null);
+      select(a.id);
     }
   });
   return el;
@@ -430,9 +443,14 @@ function createCard(a) {
 // ---------- kanban ----------
 
 const board = $("#board");
-const linksSvg = /** @type {SVGSVGElement} */ (/** @type {unknown} */ ($("#links")));
-/** @type {Map<string, { col: HTMLElement, list: HTMLElement, count: HTMLElement, empty: HTMLElement }>} */
+/** @type {Map<Column, { col: HTMLElement, list: HTMLElement, count: HTMLElement, empty: HTMLElement }>} */
 const columnEls = new Map();
+/** Un grupo por agente: su tarjeta y el contenedor de sus hijos de la misma columna. @type {Map<string, { el: HTMLElement, card: HTMLElement, kids: HTMLElement }>} */
+const groupEls = new Map();
+/** @type {Map<string, string>} */
+const cardKeys = new Map();
+/** Orden recordado de las familias de cada columna, para que nada salte en vivo. @type {Map<Column, string[]>} */
+const orderMemo = new Map();
 
 function buildColumns() {
   for (const col of COLUMNS) {
@@ -440,8 +458,7 @@ function buildColumns() {
     const list = h("div", { class: "cards" });
     const empty = h("div", { class: "empty" }, ["Nada por aquí"]);
     const el = h("section", { class: "column", "data-col": col.id, "aria-label": col.title }, [
-      h("header", { class: "col-head" }, [h("h2", {}, [col.title]), count]),
-      h("p", { class: "col-hint" }, [col.hint]),
+      h("header", { class: "col-head", title: col.title }, [h("h2", {}, [col.title]), count]),
       list,
       empty,
     ]);
@@ -450,23 +467,71 @@ function buildColumns() {
   }
 }
 
+/** @param {string} id */
+function ensureGroup(id) {
+  let g = groupEls.get(id);
+  if (!g) {
+    const card = h("article", { tabindex: "0", role: "button", "data-id": id });
+    card.addEventListener("mouseenter", () => setHover(id));
+    card.addEventListener("mouseleave", () => setHover(null));
+    card.addEventListener("click", () => select(id));
+    card.addEventListener("keydown", (e) => {
+      if (e.target !== card) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        select(id);
+      }
+    });
+    if (store.rendered) {
+      card.classList.add("enter");
+      setTimeout(() => card.classList.remove("enter"), 450);
+    }
+    const kids = h("div", { class: "kids" });
+    g = { el: h("div", { class: "group", "data-id": id }, [card, kids]), card, kids };
+    groupEls.set(id, g);
+  }
+  return g;
+}
+
+/**
+ * Lo que te espera, arriba; el resto, por actividad más reciente. Las familias que ya estaban
+ * en la columna conservan su sitio: solo entran arriba las que llegan nuevas.
+ * @param {Column} col @param {Agent[]} roots @param {(a: Agent) => { waiting: boolean, last: string }} info
+ */
+function orderRoots(col, roots, info) {
+  const pos = new Map((orderMemo.get(col) ?? []).map((id, i) => [id, i]));
+  /** @param {Agent[]} list */
+  const section = (list) => {
+    const kept = list.filter((a) => pos.has(a.id)).sort((x, y) => (pos.get(x.id) ?? 0) - (pos.get(y.id) ?? 0));
+    const fresh = list.filter((a) => !pos.has(a.id)).sort((x, y) => info(y).last.localeCompare(info(x).last) || x.id.localeCompare(y.id));
+    return [...fresh, ...kept];
+  };
+  const out = [...section(roots.filter((r) => info(r).waiting)), ...section(roots.filter((r) => !info(r).waiting))];
+  orderMemo.set(col, out.map((a) => a.id));
+  return out;
+}
+
 function renderKanban() {
-  board.classList.toggle("compact", prefs.compact);
+  const mobile = mqMobile.matches;
   const visible = [...store.agents.values()].filter(matches);
-  /** @type {Map<string, Agent[]>} */
+  /** @type {Map<Column, Agent[]>} */
   const byCol = new Map(COLUMNS.map((c) => [c.id, []]));
   for (const a of visible) byCol.get(a.column)?.push(a);
 
   // FLIP: posiciones antes del cambio.
   /** @type {Map<string, DOMRect>} */
   const before = new Map();
-  for (const [id, el] of cardEls) if (el.isConnected) before.set(id, el.getBoundingClientRect());
+  for (const [id, g] of groupEls) {
+    if (!g.card.isConnected) continue;
+    const r = g.card.getBoundingClientRect();
+    if (r.width) before.set(id, r);
+  }
 
   const keep = new Set(visible.map((a) => a.id));
-  for (const [id, el] of cardEls) {
+  for (const [id, g] of groupEls) {
     if (!keep.has(id)) {
-      el.remove();
-      cardEls.delete(id);
+      g.el.remove();
+      groupEls.delete(id);
       cardKeys.delete(id);
     }
   }
@@ -474,233 +539,440 @@ function renderKanban() {
   /** @type {HTMLElement[]} */
   const changed = [];
   for (const col of COLUMNS) {
-    const items = /** @type {Agent[]} */ (byCol.get(col.id)).sort(compareCards);
+    const items = /** @type {Agent[]} */ (byCol.get(col.id));
     const parts = /** @type {NonNullable<ReturnType<typeof columnEls.get>>} */ (columnEls.get(col.id));
-    parts.count.textContent = String(items.length);
-    parts.empty.hidden = items.length > 0;
-    parts.col.classList.toggle("has-items", items.length > 0);
-    let prev = /** @type {Element | null} */ (null);
-    for (const a of items) {
-      let el = cardEls.get(a.id);
-      const key = cardKey(a);
-      if (!el) {
-        el = createCard(a);
-        el.classList.add("enter");
-        setTimeout(() => el?.classList.remove("enter"), 500);
-        cardEls.set(a.id, el);
+    const inCol = new Map(items.map((a) => [a.id, a]));
+    /** @param {Agent} a */
+    const kidsOf = (a) =>
+      /** @type {Agent[]} */ (a.childIds.map((id) => inCol.get(id)).filter(Boolean)).sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.id.localeCompare(y.id));
+
+    /** @type {Map<string, { waiting: boolean, last: string }>} */
+    const infoMemo = new Map();
+    /** @param {Agent} a @returns {{ waiting: boolean, last: string }} */
+    const info = (a) => {
+      const cached = infoMemo.get(a.id);
+      if (cached) return cached;
+      const out = { waiting: a.waitingOnUser !== null, last: a.lastActivityAt };
+      infoMemo.set(a.id, out);
+      for (const k of kidsOf(a)) {
+        const ki = info(k);
+        out.waiting ||= ki.waiting;
+        if (ki.last > out.last) out.last = ki.last;
       }
+      return out;
+    };
+
+    const placed = new Set();
+    /** @param {Agent} a @returns {HTMLElement} */
+    const placeTree = (a) => {
+      placed.add(a.id);
+      const g = ensureGroup(a.id);
+      const kids = kidsOf(a).filter((k) => !placed.has(k.id));
+      for (const k of kids) placed.add(k.id);
+      const folded = kids.length > 0 && isFolded(a, col.id);
+      g.el.classList.toggle("collapsed", folded);
+      const parentTitle = a.parentId ? store.agents.get(a.parentId)?.title : "";
+      const key = `${JSON.stringify(a)}|${kids.length}|${folded}|${parentTitle}|${store.selected === a.id}|${orgNode(a.id)?.role}`;
       if (cardKeys.get(a.id) !== key) {
-        const hadKey = cardKeys.has(a.id);
-        fillCard(el, a);
+        const had = cardKeys.has(a.id);
+        fillCard(g.card, a, kids.length, folded);
         cardKeys.set(a.id, key);
-        if (hadKey) changed.push(el);
+        if (had) changed.push(g.card);
       }
-      const expected = prev ? prev.nextElementSibling : parts.list.firstElementChild;
-      if (expected !== el) {
-        if (prev) prev.after(el);
-        else parts.list.prepend(el);
-      }
-      prev = el;
-    }
+      placeChildren(g.kids, kids.map((k) => placeTree(k)));
+      return g.el;
+    };
+
+    let roots = items.filter((a) => !a.parentId || !inCol.has(a.parentId));
+    const rootEls = orderRoots(col.id, roots, info).map((r) => placeTree(r));
+    // Ciclos o restos raros: lo que no se colocó entra como raíz.
+    roots = items.filter((a) => !placed.has(a.id));
+    for (const r of roots) if (!placed.has(r.id)) rootEls.push(placeTree(r));
+    placeChildren(parts.list, rootEls);
+
+    const n = items.length;
+    const chosen = prefs.cols.includes(col.id);
+    parts.count.textContent = String(n);
+    parts.empty.hidden = n > 0;
+    parts.col.classList.toggle("has-items", n > 0);
+    parts.col.classList.toggle("is-empty", n === 0 && !chosen && !(mobile && prefs.tab === col.id));
+    parts.col.classList.toggle("current", prefs.tab === col.id);
+    parts.col.hidden = !mobile && prefs.cols.length > 0 && !chosen;
   }
 
-  // FLIP: anima lo que se movió.
-  let moved = false;
-  for (const [id, el] of cardEls) {
-    const old = before.get(id);
-    if (!old) continue;
-    const now = el.getBoundingClientRect();
-    const dx = old.left - now.left;
-    const dy = old.top - now.top;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-      moved = true;
-      el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
-        duration: Math.abs(dx) > 1 ? 650 : 380,
-        easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-      });
+  // FLIP: anima lo que cambió de sitio.
+  if (!mqReduce.matches && !document.hidden) {
+    for (const [id, g] of groupEls) {
+      const old = before.get(id);
+      if (!old) continue;
+      const now = g.card.getBoundingClientRect();
+      if (!now.width) continue;
+      const dx = old.left - now.left;
+      const dy = old.top - now.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        g.card.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
+          duration: Math.abs(dx) > 1 ? 550 : 320,
+          easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+        });
+      }
     }
   }
   for (const el of changed) {
-    if (el.matches(".st-running, .st-waiting")) continue;
+    if (el.dataset.col === "trabajando") continue;
     el.classList.remove("flash");
     void el.offsetWidth;
     el.classList.add("flash");
   }
   applyFocus();
-  if (moved) animateLinks(700);
-  else drawLinks();
 }
 
-// ---------- conectores ----------
-
-let linksAnim = 0;
-
-/** @param {number} ms */
-function animateLinks(ms) {
-  const end = performance.now() + ms;
-  cancelAnimationFrame(linksAnim);
-  const step = () => {
-    drawLinks();
-    if (performance.now() < end && !document.hidden) linksAnim = requestAnimationFrame(step);
-  };
-  if (document.hidden) drawLinks();
-  else linksAnim = requestAnimationFrame(step);
-}
-
-function drawLinks() {
-  const mode = prefs.links;
-  const focusId = store.hover ?? store.selected;
-  const fam = focusId ? family(focusId) : null;
-  const w = board.scrollWidth;
-  const hgt = board.scrollHeight;
-  linksSvg.setAttribute("width", String(w));
-  linksSvg.setAttribute("height", String(hgt));
-  linksSvg.setAttribute("viewBox", `0 0 ${w} ${hgt}`);
-  const frag = document.createDocumentFragment();
-  if (mode !== "none" && store.view === "kanban") {
-    const base = board.getBoundingClientRect();
-    for (const [id, el] of cardEls) {
-      const a = store.agents.get(id);
-      if (!a?.parentId) continue;
-      const parentEl = cardEls.get(a.parentId);
-      if (!parentEl) continue;
-      const inFam = fam ? fam.has(id) && fam.has(a.parentId) : false;
-      if (mode === "focus" && !inFam) continue;
-      const p = parentEl.getBoundingClientRect();
-      const c = el.getBoundingClientRect();
-      const px = { l: p.left - base.left, r: p.right - base.left, y: p.top - base.top + Math.min(34, p.height / 2) };
-      const cx = { l: c.left - base.left, r: c.right - base.left, y: c.top - base.top + Math.min(34, c.height / 2) };
-      let d;
-      let ex;
-      if (cx.l > px.r + 4) {
-        const k = Math.max(40, (cx.l - px.r) / 2);
-        d = `M${px.r} ${px.y} C${px.r + k} ${px.y} ${cx.l - k} ${cx.y} ${cx.l} ${cx.y}`;
-        ex = cx.l;
-      } else if (cx.r < px.l - 4) {
-        const k = Math.max(40, (px.l - cx.r) / 2);
-        d = `M${px.l} ${px.y} C${px.l - k} ${px.y} ${cx.r + k} ${cx.y} ${cx.r} ${cx.y}`;
-        ex = cx.r;
-      } else {
-        const k = 22 + Math.min(40, Math.abs(cx.y - px.y) / 8);
-        d = `M${px.l} ${px.y} C${px.l - k} ${px.y} ${cx.l - k} ${cx.y} ${cx.l} ${cx.y}`;
-        ex = cx.l;
-      }
-      const live = LIVE.has(a.status);
-      const cls = [live ? "live" : "", inFam ? "hl" : fam ? "dim" : ""].filter(Boolean).join(" ");
-      const path = document.createElementNS(SVG_NS, "path");
-      path.setAttribute("d", d);
-      path.setAttribute("class", `link-path ${cls}`);
-      const dot = document.createElementNS(SVG_NS, "circle");
-      dot.setAttribute("cx", String(ex));
-      dot.setAttribute("cy", String(cx.y));
-      dot.setAttribute("r", "4.5");
-      dot.setAttribute("class", `link-end ${cls}`);
-      frag.append(path, dot);
-    }
-  }
-  linksSvg.replaceChildren(frag);
-}
-
-// ---------- resaltado ----------
+// ---------- resaltado de familia ----------
 
 /** @param {string | null} id */
 function setHover(id) {
+  if (!mqHover.matches) id = null;
   if (store.hover === id) return;
   store.hover = id;
   applyFocus();
-  drawLinks();
 }
 
 function applyFocus() {
-  const focusId = store.hover ?? store.selected;
-  const fam = focusId ? family(focusId) : null;
+  const fam = store.hover ? family(store.hover) : null;
   board.classList.toggle("focusing", fam !== null);
-  for (const [id, el] of cardEls) {
-    el.classList.toggle("fam", fam?.has(id) ?? false);
-    el.classList.toggle("focus-root", id === focusId);
-    el.classList.toggle("selected", id === store.selected);
+  for (const [id, g] of groupEls) {
+    g.card.classList.toggle("fam", fam?.has(id) ?? false);
+    g.card.classList.toggle("selected", id === store.selected);
   }
 }
 
-// ---------- vista árbol ----------
+// ---------- mapa de orquestadores ----------
 
-const treeEl = $("#tree");
+const orgEl = $("#org");
+/** Más de 48 h sin actividad en toda la familia y sin nada vivo: «parado». */
+const STALE_MS = 48 * 3600 * 1000;
+/** Hijos directos que se ven en cada ficha antes de «Ver más». */
+const LANE_KIDS = 4;
+/** Fichas con «Ver más» desplegado. @type {Set<string>} */
+const lanesOpen = new Set();
+/** @type {Map<string, { el: HTMLElement, sig: string }>} */
+const laneEls = new Map();
 
-/** @param {Agent} a @param {Set<string>} shown */
-function treeNode(a, shown) {
-  const info = providerInfo(a.provider);
-  const node = h(
-    "div",
-    {
-      class: `node st-${a.status}${a.waitingOnUser ? " waits-user" : ""}${store.selected === a.id ? " selected" : ""}`,
-      style: { "--prov": info.color },
-      tabindex: "0",
-      role: "button",
-      onclick: () => select(a.id),
-      onkeydown: (/** @type {KeyboardEvent} */ e) => {
-        if (e.key === "Enter") select(a.id);
-      },
-    },
+const ROLE_TEXT = {
+  general: "Altas de proyectos y orquestadores",
+  supervisor: "Audita a diario a los orquestadores",
+  orquestador: "",
+};
+
+const WARN_ICON = {
+  map_unreadable: "alert",
+  map_missing: "alert",
+  map_archived: "archive",
+  not_in_map: "alert",
+  not_pinned: "pin-off",
+  scope_mismatch: "edit",
+  duplicate_scope: "alert",
+  no_state_file: "info",
+  orphan: "branch",
+};
+
+/** @param {string} id */
+function orgNode(id) {
+  return store.org?.nodes.find((n) => n.threadId === id);
+}
+
+/** @param {string} id */
+function warningsFor(id) {
+  return (store.org?.warnings ?? []).filter((w) => w.threadId === id);
+}
+
+/** @param {string} id */
+function scheduledFor(id) {
+  // Las de «una vez» ya ejecutadas no se enseñan en la ficha (sí en el detalle).
+  return (store.org?.scheduled ?? []).filter((t) => t.threadId === id && t.enabled && (t.nextRunAt || t.schedule !== "una vez"));
+}
+
+/** Descendientes de un thread sin entrar en otros orquestadores. @param {Agent} a @param {Set<string>} stop */
+function descendants(a, stop) {
+  /** @type {Agent[]} */
+  const out = [];
+  const seen = new Set([a.id]);
+  const stack = [...a.childIds];
+  while (stack.length) {
+    const id = /** @type {string} */ (stack.pop());
+    if (seen.has(id) || stop.has(id)) continue;
+    seen.add(id);
+    const k = store.agents.get(id);
+    if (!k) continue;
+    out.push(k);
+    stack.push(...k.childIds);
+  }
+  return out;
+}
+
+/** @param {Agent} a */
+function colOk(a) {
+  return !prefs.cols.length || prefs.cols.includes(a.column);
+}
+
+/** Orden dentro de una ficha: te espera, vivo, y lo más nuevo (por creación: no salta). @param {Agent} x @param {Agent} y */
+function laneOrder(x, y) {
+  return (x.waitingOnUser ? 0 : 1) - (y.waitingOnUser ? 0 : 1) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.createdAt.localeCompare(x.createdAt) || x.id.localeCompare(y.id);
+}
+
+/**
+ * Resumen de los hijos al estilo de los orquestadores: «2 en curso · 1 hecho».
+ * @param {Agent[]} kids hijos no archivados
+ */
+function kidsSummary(kids) {
+  const n = { espera: 0, curso: 0, pausa: 0, hecho: 0, error: 0 };
+  for (const k of kids) {
+    if (k.column === "esperandote") n.espera += 1;
+    else if (k.column === "cola" || k.column === "trabajando") n.curso += 1;
+    else if (k.column === "pausa") n.pausa += 1;
+    else if (k.column === "hecho") n.hecho += 1;
+    else n.error += 1;
+  }
+  const parts = [];
+  if (n.espera) parts.push(n.espera === 1 ? "1 te espera" : `${n.espera} te esperan`);
+  if (n.curso) parts.push(`${n.curso} en curso`);
+  if (n.pausa) parts.push(`${n.pausa} en pausa`);
+  if (n.hecho) parts.push(plural(n.hecho, "hecho", "hechos"));
+  if (n.error) parts.push(`${n.error} con error`);
+  const bar = /** @type {[Column, number][]} */ ([
+    ["esperandote", n.espera],
+    ["trabajando", n.curso],
+    ["pausa", n.pausa],
+    ["hecho", n.hecho],
+    ["error", n.error],
+  ]).filter(([, v]) => v > 0);
+  return { text: parts.join(" · "), bar, total: kids.length };
+}
+
+/** Ámbito con el tramo padre atenuado: «marca/» + «web». @param {string} scope */
+function scopeName(scope) {
+  const i = scope.lastIndexOf("/");
+  return i > 0 ? [h("span", { class: "pre" }, [scope.slice(0, i + 1)]), h("b", {}, [scope.slice(i + 1)])] : [h("b", {}, [scope])];
+}
+
+/**
+ * Árbol de hijos de una ficha (tarjetas compactas anidadas).
+ * @param {Agent} a @param {(k: Agent) => boolean} show @param {Set<string>} stop @param {number} depth
+ * @returns {HTMLElement}
+ */
+function laneTree(a, show, stop, depth) {
+  const card = buildCard(a);
+  const kids = depth < 6 ? /** @type {Agent[]} */ (a.childIds.map((id) => store.agents.get(id)).filter((k) => k && !stop.has(k.id) && show(k))).sort(laneOrder) : [];
+  if (!kids.length) return card;
+  return h("div", { class: "group" }, [card, h("div", { class: "kids" }, kids.map((k) => laneTree(k, show, stop, depth + 1)))]);
+}
+
+/**
+ * Una ficha: un orquestador (o el General o el Supervisor) con su resumen y sus hijos.
+ * @param {Agent} a @param {OrgNode | null} node null para «Sin orquestador» @param {Agent[]} roots hijos directos a enseñar
+ * @param {Agent[]} all descendientes (para el resumen) @param {Set<string>} stop
+ */
+function laneEl(a, node, roots, all, stop) {
+  const live = all.filter((k) => !k.archived);
+  const archivedN = all.length - live.length;
+  const sum = kidsSummary(live);
+  const familyActive = isActive(a) || live.some(isActive);
+  const last = [a, ...all].reduce((m, k) => (k.lastActivityAt > m ? k.lastActivityAt : m), "");
+  const stale = !familyActive && Date.now() - Date.parse(last) > STALE_MS;
+  const waiting = (a.waitingOnUser ? 1 : 0) + live.filter((k) => k.waitingOnUser).length;
+  const warns = warningsFor(a.id);
+  const tasks = scheduledFor(a.id);
+  const role = node?.role ?? "orquestador";
+  const open = lanesOpen.has(a.id);
+  const show = (/** @type {Agent} */ k) => (prefs.archived || !k.archived) && matches(k) && colOk(k);
+  const shownRoots = roots.slice(0, open ? roots.length : LANE_KIDS);
+  const hidden = roots.length - shownRoots.length;
+
+  const status = [];
+  if (waiting) status.push(h("span", { class: "badge wait", title: `${waiting} ${waiting === 1 ? "cosa te espera" : "cosas te esperan"}` }, [icon("bell"), String(waiting)]));
+  else if (a.column === "trabajando" || a.column === "cola") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
+  if (warns.length) status.push(h("span", { class: "badge warn", title: warns.map((w) => w.text).join("\n") }, [icon(warns.some((w) => w.kind === "not_pinned") ? "pin-off" : "alert")]));
+
+  const sub = [];
+  if (ROLE_TEXT[role]) sub.push(h("span", { class: "role" }, [ROLE_TEXT[role]]));
+  sub.push(h("span", { class: "proj", title: a.workspaceRoot ?? a.projectTitle }, [h("span", { class: "pdot", style: { "--proj": projectColor(a.projectId) } }), a.projectTitle]));
+  sub.push(providerChip(a));
+  for (const t of tasks) {
+    sub.push(h("span", { class: "chip plain", title: `Tarea programada «${t.title}»${t.nextRunAt ? ` · próxima ${fullDate(t.nextRunAt)}` : ""}` }, [icon("calendar"), t.schedule || "programada"]));
+  }
+
+  const timeTitle = `Última actividad de la familia: ${fullDate(last)}`;
+  const head = h(
+    "button",
+    { type: "button", class: "lane-head", title: `${a.title} · abrir detalle`, onclick: () => select(a.id) },
     [
-      kindBadge(a),
-      h("span", { class: "node-title", title: a.title }, [a.title]),
-      statusPill(a),
-      h("span", { class: "node-meta" }, [
-        `${info.label}${a.model ? ` · ${a.model}` : ""} · ${a.waitingOnUser ? waitText(a.waitingOnUser.kind) : (a.now?.text ?? "sin actividad")} · ${ago(a.lastActivityAt)}`,
-      ]),
+      h("span", { class: `k kind-${a.kind}${role === "supervisor" ? " role-supervisor" : ""}` }, [icon(role === "supervisor" ? "shield" : a.kind)]),
+      h("span", { class: "lane-name" }, node ? scopeName(role === "supervisor" ? "Supervisor" : node.scope) : [h("b", {}, [a.title])]),
+      h("span", { class: "st" }, status),
+      stale
+        ? h("span", { class: "m stale", title: timeTitle, "data-ago": last, "data-prefix": "parado " }, [`parado ${ago(last)}`])
+        : h("span", { class: "m time", title: timeTitle, "data-ago": last }, [ago(last)]),
     ],
   );
-  const kids = a.childIds.map((id) => store.agents.get(id)).filter((c) => c && shown.has(c.id));
-  const li = h("li", {}, [node]);
-  if (kids.length) {
-    li.append(h("ul", {}, kids.map((c) => treeNode(/** @type {Agent} */ (c), shown))));
-  }
-  return li;
+
+  const summary = sum.total
+    ? h("div", { class: "lane-sum", title: sum.text }, [
+        h(
+          "div",
+          { class: "sumbar" },
+          sum.bar.map(([col, v]) => h("span", { "data-col": col, style: { flex: String(v) } })),
+        ),
+        h("span", { class: "txt" }, [sum.text]),
+        archivedN ? h("span", { class: "arch", title: "Hijos archivados (ocultos)" }, [icon("archive"), String(archivedN)]) : null,
+      ])
+    : h("div", { class: "lane-sum empty-sum" }, [archivedN ? `Sin hijos vivos · ${plural(archivedN, "archivado", "archivados")}` : "Sin hijos"]);
+
+  const kidsEl = shownRoots.length ? h("div", { class: "lane-kids" }, shownRoots.map((k) => laneTree(k, show, stop, 0))) : null;
+  const more =
+    hidden > 0 || (open && roots.length > LANE_KIDS)
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "lane-more",
+            onclick: () => {
+              if (open) lanesOpen.delete(a.id);
+              else lanesOpen.add(a.id);
+              render();
+            },
+          },
+          [open ? "Ver menos" : `Ver ${hidden} más`],
+        )
+      : null;
+
+  return h(
+    "section",
+    {
+      class: ["lane", `role-${role}`, waiting ? "is-waiting" : "", familyActive ? "is-live" : "", stale ? "is-stale" : "", a.archived ? "archived" : "", store.selected === a.id ? "selected" : ""].filter(Boolean).join(" "),
+      "data-col": a.column,
+      "data-id": a.id,
+    },
+    [head, h("div", { class: "lane-sub" }, sub), summary, kidsEl, more],
+  );
 }
 
-function renderTree() {
-  const all = [...store.agents.values()];
-  const matching = all.filter(matches);
-  // Una familia se muestra si alguno de sus miembros pasa el filtro; se muestran sus ramas útiles.
-  /** @type {Set<string>} */
-  const shown = new Set();
-  for (const a of matching) {
-    let cur = /** @type {Agent | undefined} */ (a);
-    while (cur && !shown.has(cur.id)) {
-      if (cur.archived && !prefs.archived && cur.id !== a.id) break;
-      shown.add(cur.id);
-      cur = cur.parentId ? store.agents.get(cur.parentId) : undefined;
-    }
+function renderOrg() {
+  const org = store.org;
+  const nodes = (org?.nodes ?? []).filter((n) => store.agents.has(n.threadId));
+  const stop = new Set(nodes.map((n) => n.threadId));
+  const show = (/** @type {Agent} */ k) => (prefs.archived || !k.archived) && matches(k) && colOk(k);
+  const textOk = (/** @type {Agent} */ a) => {
+    if (!prefs.text) return true;
+    const hay = [a.title, a.projectTitle, a.model].join(" ").toLowerCase();
+    return prefs.text.toLowerCase().split(/\s+/).every((/** @type {string} */ w) => hay.includes(w));
+  };
+
+  /** @type {{ key: string, sig: string, make: () => HTMLElement }[]} */
+  const system = [];
+  /** @type {{ key: string, sig: string, make: () => HTMLElement }[]} */
+  const lanes = [];
+  let liveN = 0;
+  let staleN = 0;
+  for (const node of nodes) {
+    const a = /** @type {Agent} */ (store.agents.get(node.threadId));
+    const all = descendants(a, stop);
+    const roots = /** @type {Agent[]} */ (a.childIds.map((id) => store.agents.get(id)).filter((k) => k && !stop.has(k.id)))
+      .filter((k) => show(k) || descendants(k, stop).some(show))
+      .sort(laneOrder);
+    const anyKid = roots.length > 0;
+    if (a.archived && !prefs.archived) continue;
+    if (prefs.project && a.projectId !== prefs.project && !anyKid) continue;
+    if (prefs.text && !textOk(a) && !anyKid) continue;
+    if (prefs.active && !isActive(a) && !anyKid) continue;
+    const sig = JSON.stringify([Math.floor(Date.now() / 600000), a, node, roots.map((k) => [k, k.childIds.map((c) => store.agents.get(c))]), all.length, all.filter((k) => !k.archived).map((k) => [k.column, k.waitingOnUser, k.lastActivityAt]), warningsFor(a.id), scheduledFor(a.id), lanesOpen.has(a.id), store.selected, prefs]);
+    const entry = { key: a.id, sig, make: () => laneEl(a, node, roots, all, stop) };
+    if (node.role === "orquestador") {
+      lanes.push(entry);
+      if (isActive(a) || all.some((k) => !k.archived && isActive(k))) liveN += 1;
+    } else system.push(entry);
   }
-  const roots = all.filter((a) => shown.has(a.id) && (!a.parentId || !shown.has(a.parentId)));
-  roots.sort((a, b) => {
-    const ka = (a.childIds.length ? 0 : 2) + (a.kind === "orquestador" ? 0 : 1);
-    const kb = (b.childIds.length ? 0 : 2) + (b.kind === "orquestador" ? 0 : 1);
-    if (ka !== kb) return ka - kb;
-    const la = isActive(a) || a.activeChildren ? 0 : 1;
-    const lb = isActive(b) || b.activeChildren ? 0 : 1;
-    if (la !== lb) return la - lb;
-    return b.lastActivityAt.localeCompare(a.lastActivityAt);
-  });
-  const families = roots.filter((r) => r.childIds.some((id) => shown.has(id)) || r.kind === "orquestador");
-  const loose = roots.filter((r) => !families.includes(r));
-  const out = [];
-  if (!families.length && !loose.length) out.push(h("p", { class: "empty" }, ["Ningún agente con estos filtros"]));
-  for (const r of families) {
-    const sub = r.kind === "orquestador" ? "Orquestador" : "Familia";
-    out.push(h("section", { class: "tree-card" }, [h("h3", {}, [`${sub} · ${r.projectTitle}`]), h("ul", { class: "tree-list" }, [treeNode(r, shown)])]));
+
+  // Threads de nivel superior que no cuelgan de ningún orquestador.
+  const loose = /** @type {Agent[]} */ ([...store.agents.values()].filter((a) => !a.parentId && !stop.has(a.id) && (show(a) || descendants(a, stop).some(show)))).sort(laneOrder);
+  const archivedTotal = [...store.agents.values()].filter((a) => a.archived).length;
+
+  /** @param {{ key: string, sig: string, make: () => HTMLElement }} e */
+  const reuse = (e) => {
+    const old = laneEls.get(e.key);
+    if (old && old.sig === e.sig) return old.el;
+    const el = e.make();
+    laneEls.set(e.key, { el, sig: e.sig });
+    return el;
+  };
+  const sysEls = system.map(reuse);
+  const laneNodes = lanes.map(reuse);
+  staleN = laneNodes.filter((el) => el.classList.contains("is-stale")).length;
+  const looseSig = JSON.stringify([loose, prefs, store.selected]);
+  const looseEntry = loose.length
+    ? reuse({
+        key: "__sueltos",
+        sig: looseSig,
+        make: () =>
+          h("section", { class: "lane role-sueltos" }, [
+            h("div", { class: "lane-head static" }, [h("span", { class: "k kind-principal" }, [icon("principal")]), h("span", { class: "lane-name" }, [h("b", {}, ["Sin orquestador"])]), h("span", { class: "m time" }, [String(loose.length)])]),
+            h("div", { class: "lane-kids" }, loose.map((k) => laneTree(k, show, stop, 0))),
+          ]),
+      })
+    : null;
+
+  const warns = org?.warnings ?? [];
+  const parts = [];
+  if (sysEls.length) parts.push(h("div", { class: "org-system" }, sysEls));
+  if (warns.length) {
+    const sig = JSON.stringify([warns, prefs.warnOpen]);
+    parts.push(
+      reuse({
+        key: "__avisos",
+        sig,
+        make: () =>
+          h("details", { class: "org-warn", ...(prefs.warnOpen ? { open: true } : {}), ontoggle: (/** @type {Event} */ e) => { prefs.warnOpen = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; savePrefs(); } }, [
+            h("summary", {}, [icon("alert"), `${warns.length} ${warns.length === 1 ? "aviso" : "avisos"} de configuración`, icon("chevron", "ico chev")]),
+            h(
+              "ul",
+              {},
+              warns.map((w) =>
+                h("li", {}, [
+                  w.threadId && store.agents.has(w.threadId)
+                    ? h("button", { type: "button", onclick: () => select(/** @type {string} */ (w.threadId)) }, [icon(WARN_ICON[w.kind] ?? "alert"), w.text])
+                    : h("span", {}, [icon(WARN_ICON[w.kind] ?? "alert"), w.text]),
+                ]),
+              ),
+            ),
+          ]),
+      }),
+    );
   }
-  if (loose.length) {
-    out.push(h("h2", { class: "tree-section" }, [`Threads sin hijos (${loose.length})`]));
-    out.push(h("section", { class: "tree-card", style: { "grid-column": "1 / -1" } }, [h("ul", { class: "tree-list" }, loose.map((r) => treeNode(r, shown)))]));
+  parts.push(
+    h("h2", { class: "org-title" }, [
+      `Orquestadores · ${lanes.length}`,
+      h("span", { class: "org-meta" }, [
+        liveN ? h("span", { class: "on" }, [`${liveN} en marcha`]) : null,
+        staleN ? h("span", { class: "off" }, [`${staleN} ${staleN === 1 ? "parado" : "parados"}`]) : null,
+      ]),
+    ]),
+  );
+  parts.push(laneNodes.length ? h("div", { class: "org-grid" }, laneNodes) : h("p", { class: "empty" }, ["Ningún orquestador con estos filtros"]));
+  if (looseEntry) parts.push(h("div", { class: "org-grid loose" }, [looseEntry]));
+  if (archivedTotal && !prefs.archived) {
+    parts.push(
+      h("p", { class: "org-foot" }, [
+        h("button", { type: "button", class: "btn", onclick: () => { prefs.archived = true; savePrefs(); syncControls(); render(); } }, [icon("archive"), `${archivedTotal} archivados ocultos · mostrar`]),
+      ]),
+    );
   }
-  treeEl.replaceChildren(...out);
+  orgEl.replaceChildren(...parts);
+  for (const key of [...laneEls.keys()]) if (![...system, ...lanes].some((e) => e.key === key) && !key.startsWith("__")) laneEls.delete(key);
 }
 
-// ---------- detalle lateral ----------
+// ---------- cajón de detalle ----------
 
 const detail = $("#detail");
 const detailInner = $("#detail-inner");
+const scrim = $("#scrim");
 const timelineState = {
   /** @type {string | null} */
   id: null,
@@ -714,10 +986,14 @@ const timelineState = {
 
 /** @param {string | null} id */
 function select(id) {
+  const prev = store.selected;
   store.selected = id;
+  const open = id !== null;
+  detail.classList.toggle("open", open);
+  detail.setAttribute("aria-hidden", String(!open));
+  scrim.hidden = !open || mqDesktop.matches;
+  document.body.classList.toggle("detail-open", open);
   if (id) {
-    detail.classList.add("open");
-    detail.setAttribute("aria-hidden", "false");
     if (timelineState.id !== id) {
       timelineState.id = id;
       timelineState.items = [];
@@ -726,21 +1002,18 @@ function select(id) {
       timelineState.lastUpdated = "";
       void loadTimeline(false);
     }
+    if (prev !== id) detail.scrollTop = 0;
   } else {
-    detail.classList.remove("open");
-    detail.setAttribute("aria-hidden", "true");
     timelineState.id = null;
+    if (prev) groupEls.get(prev)?.card.focus({ preventScroll: true });
   }
   applyFocus();
-  drawLinks();
   renderDetail();
-  if (store.view === "tree") renderTree();
-  if (id) cardEls.get(id)?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  if (store.view === "mapa") render();
+  if (id && !mqMobile.matches) groupEls.get(id)?.card.scrollIntoView({ block: "nearest", inline: "nearest", behavior: mqReduce.matches ? "auto" : "smooth" });
 }
 
-/**
- * @param {boolean} older true para cargar la página anterior; false para refrescar la más nueva
- */
+/** @param {boolean} older true para la página anterior; false para refrescar la más nueva */
 async function loadTimeline(older) {
   const id = timelineState.id;
   if (!id || timelineState.loading) return;
@@ -773,29 +1046,52 @@ async function loadTimeline(older) {
 }
 
 /** @param {string} label @param {Node | string | null | undefined} value */
-function metaRow(label, value) {
+function kv(label, value) {
   return [h("dt", {}, [label]), h("dd", {}, [value ?? "—"])];
 }
 
-/** @param {Agent | undefined} a @param {string} fallbackId */
-function relButton(a, fallbackId) {
-  if (!a) return h("div", { class: "rel" }, [h("span", { class: "rel-title" }, [`${fallbackId} (no disponible)`])]);
-  return h("button", { type: "button", class: "rel", style: { "--prov": providerInfo(a.provider).color }, onclick: () => select(a.id) }, [
-    kindBadge(a),
-    h("span", { class: "rel-title", title: a.title }, [a.title]),
-    statusPill(a),
+/** Secciones plegables del detalle que se mantienen abiertas entre repintados. */
+const detailOpen = { more: false, archived: false };
+
+/** Papel en la organización, avisos y tareas programadas de un thread. @param {Agent} a */
+function orgBox(a) {
+  const node = orgNode(a.id);
+  const warns = warningsFor(a.id);
+  const tasks = (store.org?.scheduled ?? []).filter((t) => t.threadId === a.id);
+  if (!node && !warns.length && !tasks.length) return null;
+  const role = node?.role === "general" ? "Orquestador general" : node?.role === "supervisor" ? "Supervisor" : "Orquestador";
+  return h("div", { class: "d-org" }, [
+    node
+      ? h("div", { class: "d-row" }, [
+          h("span", { class: "chip plain" }, [icon(node.role === "supervisor" ? "shield" : "orquestador"), node.role === "supervisor" ? role : `${role} · ${node.scope}`]),
+          h("span", { class: "chip plain", title: "Mapa de orquestadores (general.md)" }, [icon(node.inMap ? "map" : "alert"), node.inMap ? "En el mapa" : "Fuera del mapa"]),
+          h("span", { class: "chip plain", title: node.stateUpdatedAt ? `Fichero de estado actualizado: ${fullDate(node.stateUpdatedAt)}` : "Sin fichero de estado" }, [
+            icon("edit"),
+            node.stateUpdatedAt ? `Estado: ${ago(node.stateUpdatedAt)}` : "Sin estado",
+          ]),
+        ])
+      : null,
+    warns.length ? h("ul", { class: "d-warn" }, warns.map((w) => h("li", {}, [icon(WARN_ICON[w.kind] ?? "alert"), w.text]))) : null,
+    ...tasks.map((t) =>
+      h("div", { class: "d-task", title: t.lastRunAt ? `Última: ${fullDate(t.lastRunAt)}${t.lastRunStatus ? ` (${t.lastRunStatus})` : ""}` : "" }, [
+        icon("calendar"),
+        h("span", { class: "d-task-t" }, [t.title]),
+        h("span", { class: "d-task-s" }, [`${t.enabled ? "" : "desactivada · "}${t.schedule}${t.nextRunAt ? ` · ${clock(t.nextRunAt)}` : ""}`]),
+      ]),
+    ),
   ]);
+}
+
+function closeButton() {
+  return h("button", { type: "button", class: "icon-btn d-close", "aria-label": "Cerrar detalle", title: "Cerrar (Esc)", onclick: () => select(null) }, [icon("close")]);
 }
 
 function renderDetail() {
   const id = store.selected;
   const a = id ? store.agents.get(id) : undefined;
-  if (!id || !a) {
-    if (id && !a) {
-      detailInner.replaceChildren(
-        h("div", { class: "d-head" }, [h("h2", {}, ["Este agente ya no está en T3"]), h("button", { type: "button", class: "icon-btn d-close", "aria-label": "Cerrar", onclick: () => select(null) }, [icon("close")])]),
-      );
-    }
+  if (!id) return;
+  if (!a) {
+    detailInner.replaceChildren(h("div", { class: "d-head" }, [h("h2", {}, ["Este agente ya no está en T3"]), closeButton()]));
     return;
   }
   const info = providerInfo(a.provider);
@@ -803,30 +1099,12 @@ function renderDetail() {
   const root = rootOf(a);
   const env = store.source?.environmentId;
   const t3Link = env ? `t3-thread://v2/${encodeURIComponent(env)}/${a.id}` : null;
-
-  const meta = h("dl", { class: "meta" }, [
-    ...metaRow("Estado", `${STATUS_LABEL[a.status] ?? a.status} (${a.status}) · columna «${COLUMNS.find((c) => c.id === a.column)?.title}»`),
-    ...metaRow("En este estado", `${since(a.statusSince)} (desde ${clock(a.statusSince)})`),
-    ...metaRow("Última actividad", fullDate(a.lastActivityAt)),
-    ...metaRow("Tipo", KIND_LABEL[a.kind]),
-    ...metaRow("Proyecto", a.projectTitle),
-    ...metaRow("Carpeta", a.workspaceRoot ? h("code", {}, [a.workspaceRoot]) : null),
-    ...metaRow("Proveedor", `${info.label} (${a.providerInstanceId})`),
-    ...metaRow("Modelo", a.model),
-    ...metaRow("Modo", a.runtimeMode),
-    ...metaRow("Creado", `${fullDate(a.createdAt)}${a.createdBy ? ` · por ${a.createdBy}` : ""}${a.creationSource ? ` · vía ${a.creationSource}` : ""}`),
-    ...metaRow("Actualizado", fullDate(a.updatedAt)),
-    ...metaRow("Ítems", String(a.itemCount)),
-    ...metaRow("Hijos", a.childIds.length ? `${a.childIds.length} (${a.activeChildren} activos)` : "0"),
-    ...(a.pendingChildren ? metaRow("Esperando a", `${a.pendingChildren} tarea(s) en segundo plano`) : []),
-    ...metaRow("Marcas", [a.pinned ? "fijado" : "", a.archived ? "archivado" : "", a.settled ? "asentado" : "", a.snoozed ? "pospuesto" : ""].filter(Boolean).join(", ") || "—"),
-    ...(a.branch ? metaRow("Rama", h("code", {}, [a.branch])) : []),
-    ...(a.worktreePath ? metaRow("Worktree", h("code", {}, [a.worktreePath])) : []),
-    ...(a.lastError ? metaRow("Último error", a.lastError) : []),
-    ...metaRow("Thread id", h("code", {}, [a.id])),
-  ]);
-
-  const children = a.childIds.map((cid) => relButton(store.agents.get(cid), cid));
+  const allKids = /** @type {Agent[]} */ (a.childIds.map((cid) => store.agents.get(cid)).filter(Boolean));
+  const byRecent = (/** @type {Agent} */ x, /** @type {Agent} */ y) => (x.waitingOnUser ? 0 : 1) - (y.waitingOnUser ? 0 : 1) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.lastActivityAt.localeCompare(x.lastActivityAt);
+  const kids = allKids.filter((k) => !k.archived).sort(byRecent);
+  const archivedKids = allKids.filter((k) => k.archived).sort(byRecent);
+  const live = LIVE.has(a.status);
+  const nowText = a.status === "waiting" && a.pendingChildren ? `Esperando a ${plural(a.pendingChildren, "hijo", "hijos")}${a.now?.text ? ` · ${a.now.text}` : ""}` : a.now?.text ?? "Sin actividad";
 
   const tl = timelineState.id === a.id ? timelineState : null;
   const timeline = h(
@@ -837,8 +1115,8 @@ function renderDetail() {
         icon(item.icon),
         h("span", { class: "tl-label" }, [
           item.label,
-          item.status === "running" || item.status === "pending" || item.status === "waiting" ? h("span", { class: "tl-badge running" }, ["en curso"]) : null,
-          item.status === "failed" ? h("span", { class: "tl-badge failed" }, ["falló"]) : null,
+          item.status === "running" || item.status === "pending" || item.status === "waiting" ? h("span", { class: "tl-dot running", title: "En curso" }) : null,
+          item.status === "failed" ? h("span", { class: "tl-dot failed", title: "Falló" }) : null,
         ]),
         h("span", { class: "tl-time", title: fullDate(item.updatedAt) }, [clock(item.startedAt ?? item.updatedAt)]),
         item.summary ? h("div", { class: "tl-summary" }, [item.summary]) : null,
@@ -847,45 +1125,161 @@ function renderDetail() {
   );
   for (const item of tl?.items ?? []) delete (/** @type {any} */ (item).isNew);
 
-  detailInner.replaceChildren(...present([
-    h("div", { class: "d-head" }, [
-      h("div", {}, [h("div", { class: "card-top" }, [kindBadge(a), statusPill(a)]), h("h2", {}, [a.title])]),
-      h("button", { type: "button", class: "icon-btn d-close", "aria-label": "Cerrar detalle", title: "Cerrar (Esc)", onclick: () => select(null) }, [icon("close")]),
+  const marks = [a.pinned ? "fijado" : "", a.archived ? "archivado" : "", a.settled ? "asentado" : "", a.snoozed ? "pospuesto" : ""].filter(Boolean).join(", ");
+  const more = h("details", { class: "d-section", ...(detailOpen.more ? { open: true } : {}), ontoggle: (/** @type {Event} */ e) => { detailOpen.more = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; } }, [
+    h("summary", {}, [icon("chevron"), "Más datos"]),
+    h("dl", { class: "kv" }, [
+      ...kv("Estado", `${STATUS_LABEL[a.status] ?? a.status} (${a.status})`),
+      ...kv("Desde", fullDate(a.statusSince)),
+      ...kv("Actividad", fullDate(a.lastActivityAt)),
+      ...kv("Proveedor", `${info.label} (${a.providerInstanceId})`),
+      ...kv("Modelo", a.model),
+      ...kv("Carpeta", a.workspaceRoot ? h("code", {}, [a.workspaceRoot]) : null),
+      ...(a.branch ? kv("Rama", h("code", {}, [a.branch])) : []),
+      ...(a.worktreePath ? kv("Worktree", h("code", {}, [a.worktreePath])) : []),
+      ...kv("Modo", a.runtimeMode),
+      ...kv("Creado", `${fullDate(a.createdAt)}${a.createdBy ? ` · ${a.createdBy}` : ""}${a.creationSource ? ` · ${a.creationSource}` : ""}`),
+      ...kv("Ítems", String(a.itemCount)),
+      ...(marks ? kv("Marcas", marks) : []),
+      ...(a.lastError ? kv("Último error", a.lastError) : []),
+      ...kv("Id", h("code", {}, [a.id])),
     ]),
-    a.waitingOnUser ? h("div", { class: "wait-alert" }, [icon("question"), `${waitText(a.waitingOnUser.kind)} · desde ${clock(a.waitingOnUser.since)} — respóndele en T3 Code`]) : null,
-    h("div", { class: "chips" }, [providerChip(a), h("span", { class: "chip" }, [a.projectTitle]), ...prChips(a)]),
-    h("div", { class: `now${LIVE.has(a.status) ? " live" : ""}` }, [icon(a.now?.icon ?? "dot"), h("span", {}, [a.now?.text ?? "Sin actividad"])]),
-    t3Link ? h("a", { class: "btn", href: t3Link, title: "Abre este thread en la app de T3 Code" }, [icon("external"), "Abrir en T3 Code"]) : null,
-    h("div", { class: "d-section" }, [
-      h("h3", {}, ["Relaciones"]),
-      h("div", { class: "rel-list" }, [
-        a.parentId ? h("div", {}, [h("div", { class: "col-hint" }, ["Padre"]), relButton(parent, a.parentId)]) : h("div", { class: "col-hint" }, ["Sin padre: es un thread de nivel superior."]),
-        root.id !== a.id && root.id !== a.parentId ? h("div", {}, [h("div", { class: "col-hint" }, ["Raíz"]), relButton(root, root.id)]) : null,
-        children.length ? h("div", { class: "col-hint" }, [`Hijos y subagentes (${children.length})`]) : null,
-        ...children,
+  ]);
+
+  const relations = [];
+  if (parent) relations.push(buildCard(parent));
+  else if (a.parentId) relations.push(h("p", { class: "d-note" }, ["Padre no disponible"]));
+  if (root.id !== a.id && root.id !== a.parentId) relations.unshift(buildCard(root));
+
+  detailInner.replaceChildren(
+    ...[
+      h("div", { class: "d-head" }, [h("span", { class: `k kind-${a.kind}`, title: KIND_LABEL[a.kind] }, [icon(a.kind)]), h("h2", {}, [a.title]), closeButton()]),
+      a.waitingOnUser ? h("div", { class: "wait-alert" }, [icon("bell"), `${waitLabel(a)} · ${clock(a.waitingOnUser.since)}`]) : null,
+      h("div", { class: "d-row" }, [
+        h("span", { class: "chip state-chip", "data-col": a.column, title: `Columna: ${COLUMNS.find((c) => c.id === a.column)?.title}` }, [a.waitingOnUser ? "Te espera" : STATUS_LABEL[a.status] ?? a.status]),
+        h("span", { class: "chip plain", title: `En este estado desde ${fullDate(a.statusSince)}` }, [icon("clock"), ago(a.statusSince)]),
+        providerChip(a),
+        h("span", { class: "chip", style: { "--prov": projectColor(a.projectId) }, title: a.workspaceRoot ?? a.projectTitle }, [a.projectTitle]),
+        orgNode(a.id) ? null : h("span", { class: "chip plain" }, [icon(a.kind), KIND_LABEL[a.kind]]),
+        ...a.pullRequests.map((pr) => h("a", { class: "chip plain", href: pr.url, target: "_blank", rel: "noopener noreferrer", title: `${pr.repository}#${pr.number}${pr.state ? ` (${pr.state})` : ""}` }, [icon("pr"), `#${pr.number}`])),
       ]),
-    ]),
-    h("div", { class: "d-section" }, [h("h3", {}, ["Metadatos"]), meta]),
-    h("div", { class: "d-section" }, [
-      h("h3", {}, [`Cronología (lo más reciente arriba)${tl?.lastUpdated ? "" : ""}`]),
-      tl?.error ? h("div", { class: "banner error" }, [tl.error]) : null,
-      timeline,
-      tl && !tl.items.length && !tl.loading && !tl.error ? h("p", { class: "empty" }, ["Sin ítems"]) : null,
-      tl?.loading && !tl.items.length ? h("p", { class: "empty" }, ["Cargando…"]) : null,
-      tl?.hasMore
-        ? h("button", { type: "button", class: "btn more", disabled: tl.loading, onclick: () => void loadTimeline(true) }, [tl.loading ? "Cargando…" : `Cargar ${TIMELINE_PAGE} más antiguos`])
+      orgBox(a),
+      h("div", { class: `now${live ? " live" : ""}` }, [icon(a.now?.icon ?? "dot"), h("span", {}, [nowText])]),
+      t3Link ? h("div", { class: "d-actions" }, [h("a", { class: "btn primary", href: t3Link, title: "Abre este thread en T3 Code" }, [icon("external"), "Abrir en T3"])]) : null,
+      relations.length ? h("div", { class: "d-section" }, [h("h3", {}, [icon("branch"), "Padre"]), h("div", { class: "rel-list" }, relations)]) : null,
+      kids.length ? h("div", { class: "d-section" }, [h("h3", {}, [icon("branch"), `Hijos · ${kids.length}`]), h("div", { class: "rel-list" }, kids.map((k) => buildCard(k)))]) : null,
+      archivedKids.length
+        ? h("details", { class: "d-section", ...(detailOpen.archived ? { open: true } : {}), ontoggle: (/** @type {Event} */ e) => { detailOpen.archived = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; } }, [
+            h("summary", {}, [icon("chevron"), icon("archive"), `Hijos archivados · ${archivedKids.length}`]),
+            h("div", { class: "rel-list", style: { "margin-top": "8px" } }, archivedKids.map((k) => buildCard(k))),
+          ])
         : null,
-    ]),
-  ]));
+      h("div", { class: "d-section" }, [
+        h("h3", {}, [icon("clock"), "Cronología"]),
+        tl?.error ? h("div", { class: "banner error" }, [tl.error]) : null,
+        timeline,
+        tl && !tl.items.length && !tl.loading && !tl.error ? h("p", { class: "d-note" }, ["Sin ítems"]) : null,
+        tl?.loading && !tl.items.length ? h("p", { class: "d-note" }, ["Cargando…"]) : null,
+        tl?.hasMore ? h("button", { type: "button", class: "btn more", disabled: tl.loading, onclick: () => void loadTimeline(true) }, [tl.loading ? "Cargando…" : "Cargar más"]) : null,
+      ]),
+      more,
+    ].filter((x) => x !== null),
+  );
 }
 
-// ---------- cabecera, filtros y leyenda ----------
+// ---------- cabecera: contadores, proyectos, estado ----------
 
 const connEl = $("#conn");
 const connText = $("#conn-text");
 const updatedEl = $("#updated");
 const banner = $("#banner");
-const summaryEl = $("#summary");
+const statsEl = $("#stats");
+const projectsEl = $("#projects");
+/** @type {Map<Column, { btn: HTMLElement, n: HTMLElement }>} */
+const statEls = new Map();
+
+function buildStats() {
+  for (const col of COLUMNS) {
+    const n = h("span", { class: "n" }, ["0"]);
+    const btn = h("button", { type: "button", class: "stat", "data-col": col.id, title: col.title, "aria-pressed": "false" }, [
+      n,
+      h("span", { class: "l" }, [h("span", { class: "l-long" }, [col.title]), h("span", { class: "l-short" }, [col.short])]),
+    ]);
+    btn.addEventListener("click", () => {
+      if (tabsMode()) {
+        prefs.tab = col.id;
+        window.scrollTo({ top: 0 });
+      } else {
+        prefs.cols = prefs.cols.includes(col.id) ? prefs.cols.filter((/** @type {string} */ c) => c !== col.id) : [...prefs.cols, col.id];
+      }
+      savePrefs();
+      render();
+    });
+    statsEl.append(btn);
+    statEls.set(col.id, { btn, n });
+  }
+}
+
+/** En móvil y en el kanban, las píldoras son pestañas (una columna cada vez). */
+function tabsMode() {
+  return mqMobile.matches && store.view === "kanban";
+}
+
+function renderStats() {
+  const mobile = tabsMode();
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const a of store.agents.values()) if (matches(a)) counts.set(a.column, (counts.get(a.column) ?? 0) + 1);
+  for (const col of COLUMNS) {
+    const parts = /** @type {{ btn: HTMLElement, n: HTMLElement }} */ (statEls.get(col.id));
+    const n = counts.get(col.id) ?? 0;
+    parts.n.textContent = String(n);
+    parts.btn.classList.toggle("zero", n === 0);
+    parts.btn.classList.toggle("hot", col.id === "esperandote" && n > 0);
+    parts.btn.setAttribute("aria-pressed", String(!mobile && prefs.cols.includes(col.id)));
+    parts.btn.setAttribute("aria-current", String(mobile && prefs.tab === col.id));
+    parts.btn.title = mobile ? `Ver «${col.title}»` : prefs.cols.includes(col.id) ? `Quitar filtro «${col.title}»` : `Mostrar solo «${col.title}» (suma más de una)`;
+  }
+  statsEl.classList.toggle("filtering", !mobile && prefs.cols.length > 0);
+  const waiting = counts.get("esperandote") ?? 0;
+  const working = counts.get("trabajando") ?? 0;
+  document.title = waiting ? `(${waiting}) Panel de agentes` : working ? `▶ ${working} · Panel de agentes` : "Panel de agentes";
+}
+
+function renderProjects() {
+  /** @type {Map<string, { title: string, n: number }>} */
+  const projects = new Map();
+  let total = 0;
+  for (const a of store.agents.values()) {
+    if (a.archived && !prefs.archived) continue;
+    total += 1;
+    const p = projects.get(a.projectId) ?? { title: a.projectTitle, n: 0 };
+    p.n += 1;
+    projects.set(a.projectId, p);
+  }
+  if (store.agents.size && prefs.project && !projects.has(prefs.project)) prefs.project = "";
+  const list = [...projects].sort((x, y) => y[1].n - x[1].n || x[1].title.localeCompare(y[1].title, "es"));
+  const sig = JSON.stringify([prefs.project, total, list]);
+  if (projectsEl.dataset.sig === sig) return;
+  projectsEl.dataset.sig = sig;
+  /** @param {string} id */
+  const pick = (id) => {
+    prefs.project = prefs.project === id ? "" : id;
+    orderMemo.clear();
+    savePrefs();
+    render();
+  };
+  projectsEl.replaceChildren(
+    h("button", { type: "button", class: "pchip", "aria-pressed": String(!prefs.project), onclick: () => pick("") }, ["Todos", h("span", { class: "c" }, [String(total)])]),
+    ...list.map(([id, p]) =>
+      h("button", { type: "button", class: "pchip", "aria-pressed": String(prefs.project === id), title: p.title, onclick: () => pick(id) }, [
+        h("span", { class: "sw", style: { "--proj": projectColor(id) } }),
+        p.title,
+        h("span", { class: "c" }, [String(p.n)]),
+      ]),
+    ),
+  );
+}
 
 function renderStatus() {
   const src = store.source;
@@ -900,21 +1294,22 @@ function renderStatus() {
       text = "En vivo";
     }
   }
+  const changedText = store.lastChangeAt ? `Último cambio: ${ago(store.lastChangeAt)}` : "Sin datos aún";
   connEl.dataset.state = state;
+  connEl.title = `${text} · ${changedText}`;
   connText.textContent = text;
-  updatedEl.textContent = store.lastChangeAt ? `Último cambio ${ago(store.lastChangeAt)}` : "Sin datos aún";
-  updatedEl.title = store.lastCheckAt ? `Comprobado ${ago(store.lastCheckAt)} · ${new Date(store.lastCheckAt).toLocaleTimeString("es-ES")}` : "";
+  updatedEl.textContent = `${text} · ${changedText}`;
 
   let msg = "";
   let kind = "";
   if (store.conn === "reconnecting") {
-    msg = "Se perdió la conexión con el servidor del panel. Reintentando cada 2 s; si no vuelve, comprueba que «npm start» sigue en marcha.";
+    msg = "Sin conexión con el servidor del panel. Reintentando; comprueba que «npm start» sigue en marcha.";
     kind = "error";
   } else if (src && !src.ok) {
-    msg = `No se puede leer la base de datos de T3 (${src.error ?? "error desconocido"}). Reintentando cada 2 s. Se muestra el último estado conocido.`;
+    msg = `No se puede leer la base de datos de T3 (${src.error ?? "error desconocido"}). Se muestra el último estado conocido.`;
     kind = "error";
   } else if (src && src.t3Running === false) {
-    msg = "T3 Code está cerrado: los datos son los últimos que guardó. Se actualizarán solos cuando vuelva a arrancar.";
+    msg = "T3 Code está cerrado: estos son los últimos datos guardados.";
     kind = "warn";
   }
   banner.hidden = !msg;
@@ -922,71 +1317,25 @@ function renderStatus() {
   banner.replaceChildren(...(msg ? [icon("alert"), h("span", {}, [msg])] : []));
 }
 
-function renderSummary() {
-  const visible = [...store.agents.values()].filter((a) => !a.archived || prefs.archived);
-  const working = visible.filter((a) => a.column === "trabajando").length;
-  const waiting = visible.filter((a) => a.column === "esperandote").length;
-  const archived = [...store.agents.values()].filter((a) => a.archived).length;
-  summaryEl.replaceChildren(
-    h("span", {}, [h("b", {}, [String(visible.length)]), " threads"]),
-    h("span", {}, [h("b", {}, [String(working)]), " trabajando"]),
-    h("span", {}, [h("b", {}, [String(waiting)]), " te esperan"]),
-    h("span", { title: "Ocultos salvo con «Archivados»" }, [h("b", {}, [String(archived)]), " archivados"]),
-  );
-  document.title = waiting ? `(${waiting}) Panel de agentes` : working ? `▶ ${working} · Panel de agentes` : "Panel de agentes";
-}
-
-/** @param {HTMLSelectElement} select @param {[string, string][]} options @param {string} allLabel */
-function fillSelect(select, options, allLabel) {
-  const current = select.value;
+/** @param {HTMLSelectElement} select @param {[string, string][]} options */
+function fillSelect(select, options) {
   const sig = JSON.stringify(options);
   if (select.dataset.sig === sig) return;
   select.dataset.sig = sig;
-  select.replaceChildren(h("option", { value: "" }, [allLabel]), ...options.map(([v, l]) => h("option", { value: v }, [l])));
-  select.value = options.some(([v]) => v === current) ? current : "";
+  select.replaceChildren(h("option", { value: "" }, ["Todos"]), ...options.map(([v, l]) => h("option", { value: v }, [l])));
 }
 
-function renderFilterOptions() {
-  /** @type {Map<string, string>} */
-  const projects = new Map();
-  /** @type {Set<string>} */
-  const providers = new Set();
-  for (const a of store.agents.values()) {
-    projects.set(a.projectId, a.projectTitle);
-    providers.add(a.provider);
-  }
-  fillSelect(
-    /** @type {HTMLSelectElement} */ ($("#f-project")),
-    [...projects].sort((x, y) => x[1].localeCompare(y[1], "es")),
-    "Todos los proyectos",
-  );
-  fillSelect(
-    /** @type {HTMLSelectElement} */ ($("#f-provider")),
-    [...providers].map((p) => /** @type {[string, string]} */ ([p, providerInfo(p).label])).sort((x, y) => x[1].localeCompare(y[1], "es")),
-    "Todos los proveedores",
-  );
-  /** @type {HTMLSelectElement} */ ($("#f-project")).value = prefs.project;
-  /** @type {HTMLSelectElement} */ ($("#f-provider")).value = prefs.provider;
-}
-
-function renderLegend() {
+function renderMenu() {
   const providers = new Set([...store.agents.values()].map((a) => a.provider));
-  const items = [...providers].map((p) => {
-    const info = providerInfo(p);
-    return h("span", {}, [h("span", { class: "sw", style: { "--prov": info.color } }), info.label]);
-  });
-  $("#legend").replaceChildren(
-    h("span", {}, ["Proveedores:"]),
-    ...items,
-    h("span", {}, ["·"]),
-    ...["orquestador", "principal", "hijo", "subagente"].map((k) => h("span", { class: `kind kind-${k}` }, [icon(k), KIND_LABEL[k]])),
-    h("span", {}, ["· Línea verde discontinua: hijo trabajando · Pasa el ratón por una tarjeta para ver su árbol · Esc cierra el detalle"]),
-  );
+  const sel = /** @type {HTMLSelectElement} */ ($("#f-provider"));
+  fillSelect(sel, [...providers].map((p) => /** @type {[string, string]} */ ([p, providerInfo(p).label])).sort((x, y) => x[1].localeCompare(y[1], "es")));
+  sel.value = prefs.provider;
+  $("#menu-dot").hidden = !(prefs.provider || prefs.kind || prefs.active || prefs.archived);
 }
 
 /**
  * requestAnimationFrame se congela en pestañas ocultas; ahí se usa setTimeout para que el
- * panel siga al día y esté listo al volver a la pestaña.
+ * panel siga al día y esté listo al volver.
  * @param {() => void} fn
  */
 function nextFrame(fn) {
@@ -1000,13 +1349,14 @@ function render() {
   renderQueued = true;
   nextFrame(() => {
     renderQueued = false;
-    renderFilterOptions();
-    renderSummary();
+    renderMenu();
+    renderProjects();
+    renderStats();
     renderStatus();
-    renderLegend();
     if (store.view === "kanban") renderKanban();
-    else renderTree();
+    else renderOrg();
     renderDetail();
+    if (store.agents.size) store.rendered = true;
   });
 }
 
@@ -1033,7 +1383,6 @@ function connect() {
   es.addEventListener("error", () => {
     store.conn = "reconnecting";
     renderStatus();
-    // Si el navegador da la conexión por perdida del todo, se abre otra a los 2 s.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 2000);
   });
   es.addEventListener("snapshot", (ev) => {
@@ -1041,6 +1390,7 @@ function connect() {
     store.conn = "live";
     store.agents = new Map(snap.agents.map((a) => [a.id, a]));
     store.source = snap.source;
+    store.org = snap.org ?? null;
     store.generatedAt = snap.generatedAt;
     store.lastChangeAt = Date.now();
     store.lastCheckAt = Date.now();
@@ -1048,9 +1398,10 @@ function connect() {
     if (timelineState.id) void loadTimeline(false);
   });
   es.addEventListener("patch", (ev) => {
-    const patch = /** @type {{ generatedAt: string, source: SourceState, upserts: Agent[], removes: string[] }} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
+    const patch = /** @type {{ generatedAt: string, source: SourceState, upserts: Agent[], removes: string[], org?: Org }} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
     for (const a of patch.upserts) store.agents.set(a.id, a);
     for (const id of patch.removes) store.agents.delete(id);
+    if (patch.org) store.org = patch.org;
     store.source = patch.source;
     store.generatedAt = patch.generatedAt;
     if (patch.upserts.length || patch.removes.length) store.lastChangeAt = Date.now();
@@ -1082,9 +1433,24 @@ function applyView() {
   for (const btn of document.querySelectorAll(".seg")) {
     btn.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (btn).dataset.view === store.view));
   }
-  $("#board-wrap").hidden = store.view !== "kanban";
-  treeEl.hidden = store.view !== "tree";
+  board.hidden = store.view !== "kanban";
+  orgEl.hidden = store.view !== "mapa";
+  document.body.dataset.view = store.view;
   render();
+}
+
+/** Lleva los controles del menú al estado de las preferencias. */
+function syncControls() {
+  /** @type {HTMLInputElement} */ ($("#f-active")).checked = prefs.active;
+  /** @type {HTMLInputElement} */ ($("#f-archived")).checked = prefs.archived;
+  /** @type {HTMLSelectElement} */ ($("#f-kind")).value = prefs.kind;
+  /** @type {HTMLSelectElement} */ ($("#f-provider")).value = prefs.provider;
+}
+
+/** @param {boolean} open */
+function setMenu(open) {
+  $("#menu").hidden = !open;
+  $("#menu-btn").setAttribute("aria-expanded", String(open));
 }
 
 function bindControls() {
@@ -1094,40 +1460,48 @@ function bindControls() {
     clearTimeout(debounce);
     debounce = window.setTimeout(() => {
       prefs.text = text.value.trim();
+      orderMemo.clear();
       render();
     }, 120);
   });
-  /** @type {[string, "project" | "provider" | "kind" | "links"][]} */
+  /** @type {[string, "provider" | "kind"][]} */
   const selects = [
-    ["#f-project", "project"],
     ["#f-provider", "provider"],
     ["#f-kind", "kind"],
-    ["#f-links", "links"],
   ];
   for (const [sel, key] of selects) {
     const el = /** @type {HTMLSelectElement} */ ($(sel));
     el.value = prefs[key];
     el.addEventListener("change", () => {
       prefs[key] = el.value;
+      orderMemo.clear();
       savePrefs();
       render();
     });
   }
-  /** @type {[string, "active" | "archived" | "compact"][]} */
+  /** @type {[string, "active" | "archived"][]} */
   const checks = [
     ["#f-active", "active"],
     ["#f-archived", "archived"],
-    ["#f-compact", "compact"],
   ];
   for (const [sel, key] of checks) {
     const el = /** @type {HTMLInputElement} */ ($(sel));
     el.checked = prefs[key];
     el.addEventListener("change", () => {
       prefs[key] = el.checked;
+      orderMemo.clear();
       savePrefs();
       render();
     });
   }
+  $("#menu-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    setMenu($("#menu").hidden);
+  });
+  document.addEventListener("click", (e) => {
+    if (!$("#menu").hidden && !(e.target instanceof Node && $(".menu-wrap").contains(e.target))) setMenu(false);
+  });
+  scrim.addEventListener("click", () => select(null));
   $("#theme").addEventListener("click", () => {
     prefs.theme = prefs.theme === "auto" ? "light" : prefs.theme === "light" ? "dark" : "auto";
     savePrefs();
@@ -1137,46 +1511,50 @@ function bindControls() {
     prefs.scale = Math.min(1.6, Math.round((prefs.scale + 0.1) * 10) / 10);
     savePrefs();
     applyTheme();
-    animateLinks(300);
   });
   $("#font-down").addEventListener("click", () => {
     prefs.scale = Math.max(0.8, Math.round((prefs.scale - 0.1) * 10) / 10);
     savePrefs();
     applyTheme();
-    animateLinks(300);
   });
   for (const btn of document.querySelectorAll(".seg")) {
     btn.addEventListener("click", () => {
-      prefs.view = /** @type {HTMLElement} */ (btn).dataset.view ?? "kanban";
+      prefs.view = /** @type {HTMLElement} */ (btn).dataset.view ?? "mapa";
       savePrefs();
       applyView();
     });
   }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") select(null);
-    if (e.key === "/" && document.activeElement !== text) {
+    if (e.key === "Escape") {
+      if (!$("#menu").hidden) setMenu(false);
+      else select(null);
+    }
+    if (e.key === "/" && !(document.activeElement instanceof HTMLInputElement) && !(document.activeElement instanceof HTMLSelectElement)) {
       e.preventDefault();
       text.focus();
     }
   });
-  const topbar = $(".topbar");
-  const syncTopbar = () => document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
-  new ResizeObserver(syncTopbar).observe(topbar);
-  syncTopbar();
-  window.addEventListener("resize", () => drawLinks());
+  for (const mq of [mqMobile, mqDesktop]) {
+    mq.addEventListener("change", () => {
+      scrim.hidden = !store.selected || mqDesktop.matches;
+      render();
+    });
+  }
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) render();
   });
-  new ResizeObserver(() => drawLinks()).observe(board);
 }
 
-// Refresca los tiempos relativos cada segundo sin repintar las tarjetas.
+// Refresca los tiempos relativos sin repintar las tarjetas.
 setInterval(() => {
-  for (const el of document.querySelectorAll("[data-ago]")) el.textContent = ago(/** @type {HTMLElement} */ (el).dataset.ago);
-  for (const el of document.querySelectorAll("[data-since]")) el.textContent = since(/** @type {HTMLElement} */ (el).dataset.since);
-  updatedEl.textContent = store.lastChangeAt ? `Último cambio ${ago(store.lastChangeAt)}` : "Sin datos aún";
-}, 1000);
+  for (const el of document.querySelectorAll("[data-ago]")) {
+    const d = /** @type {HTMLElement} */ (el).dataset;
+    el.textContent = `${d.prefix ?? ""}${ago(d.ago)}`;
+  }
+  renderStatus();
+}, 5000);
 
+buildStats();
 buildColumns();
 applyTheme();
 bindControls();

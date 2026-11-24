@@ -113,6 +113,8 @@ export interface Agent {
   runtimeMode: string | null;
   pullRequests: PullRequestRef[];
   lastError: string | null;
+  /** Tenía padre en su linaje, pero ese padre ya no existe en T3 (hijo suelto). */
+  orphan: boolean;
 }
 
 export interface SourceState {
@@ -125,10 +127,78 @@ export interface SourceState {
   checkedAt: string;
 }
 
+/** Fila del mapa de orquestadores (general.md): ámbito → thread. */
+export interface MapEntry {
+  scope: string;
+  threadId: string;
+  role: "orquestador" | "supervisor";
+}
+
+/** Resultado de leer el mapa. Si no se puede, `ok` es false y se detecta por título y pin. */
+export interface MapRead {
+  ok: boolean;
+  path: string;
+  error: string | null;
+  entries: MapEntry[];
+}
+
+/** Tarea programada de T3, sin prompt ni datos de webhook. */
+export interface ScheduledTask {
+  id: string;
+  title: string;
+  enabled: boolean;
+  threadId: string | null;
+  projectId: string;
+  schedule: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: string | null;
+}
+
+export type OrgRole = "general" | "orquestador" | "supervisor";
+
+export interface OrgNode {
+  threadId: string;
+  scope: string;
+  role: OrgRole;
+  /** Está en el mapa de general.md. */
+  inMap: boolean;
+  /** Orden en el mapa (los que no están, al final). */
+  order: number;
+  /** Fecha del fichero de estado del orquestador, si existe (solo se mira la fecha, no se lee). */
+  stateUpdatedAt: string | null;
+}
+
+export type WarningKind =
+  | "map_unreadable"
+  | "map_missing"
+  | "map_archived"
+  | "not_in_map"
+  | "not_pinned"
+  | "scope_mismatch"
+  | "duplicate_scope"
+  | "no_state_file"
+  | "orphan";
+
+export interface OrgWarning {
+  kind: WarningKind;
+  threadId: string | null;
+  scope: string | null;
+  text: string;
+}
+
+export interface Org {
+  map: { ok: boolean; error: string | null; entries: number };
+  nodes: OrgNode[];
+  warnings: OrgWarning[];
+  scheduled: ScheduledTask[];
+}
+
 export interface Snapshot {
   generatedAt: string;
   source: SourceState;
   agents: Agent[];
+  org: Org;
 }
 
 export interface TimelineItem {
