@@ -321,7 +321,7 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
   const pendingAt = fromRequest ? row.pending_request_at : row.waiting_card_at;
   const waitingOnUser = pendingKind
     ? {
-        kind: WAITING_LABEL[pendingKind] ?? pendingKind,
+        kind: WAITING_LABEL[pendingKind] ?? maskSecrets(oneLine(pendingKind, 40)),
         rawKind: pendingKind,
         since: pendingAt ?? row.updated_at,
         requestId: (fromRequest ? row.pending_request_id : row.waiting_card_id) ?? null,
@@ -353,7 +353,7 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     title: maskSecrets(row.title) || "(sin título)",
     kind: agentKind(row),
     projectId: row.project_id,
-    projectTitle: row.project_title ?? row.project_id,
+    projectTitle: maskSecrets(row.project_title ?? row.project_id),
     workspaceRoot: row.workspace_root,
     provider: row.default_provider,
     providerInstanceId: row.provider_instance_id ?? row.default_provider,

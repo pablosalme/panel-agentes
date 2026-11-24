@@ -269,7 +269,7 @@ export function buildToday(input: TodayInput, agents: Map<string, Agent>, orches
       at: w.created_at,
       kind: "wait",
       threadId: w.thread_id,
-      detail: WAIT_KIND_LABEL[w.kind] ?? w.kind,
+      detail: WAIT_KIND_LABEL[w.kind] ?? maskSecrets(oneLine(w.kind, 40)),
       waitFor: audience,
       resolvedAt: resolved,
       durationMs: resolved ? Math.max(0, ms(resolved) - ms(w.created_at)) : null,
