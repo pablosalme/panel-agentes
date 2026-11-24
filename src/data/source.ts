@@ -2,11 +2,38 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import {
+  applyFamilyTokens,
+  buildToday,
+  detectLoop,
+  type RunMetricsRow,
+  startOfToday,
+  type TodayRunRow,
+  type TodayWaitRow,
+  type TokenRow,
+  type ToolCallRow,
+  tokensFromRow,
+} from "./metrics.ts";
 import { buildTree, classifyWaits, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
-import { SCHEDULED_SQL, TIMELINE_SQL, threadsSql } from "./queries.ts";
+import {
+  LOOP_SQL,
+  RUN_METRICS_SQL,
+  SCHEDULED_SQL,
+  TIMELINE_SQL,
+  TODAY_STARTS_SQL,
+  TODAY_TOKENS_SQL,
+  TOKENS_SQL,
+  threadsSql,
+  todayCardsSql,
+  todayRequestsSql,
+  todayRunsSql,
+} from "./queries.ts";
 import { checkSchema, readMigration, readSchemaInfo, type SchemaView, viewOf } from "./schema.ts";
-import type { MapRead, OrgRole, ScheduledTask, SchemaReport, Snapshot, SourceState, ThreadRow, TimelineItem } from "./types.ts";
+import type { Agent, MapRead, OrgRole, ScheduledTask, SchemaReport, Snapshot, SourceState, ThreadRow, TimelineItem, Today } from "./types.ts";
+
+/** Estados en los que se buscan bucles (el agente trabaja él mismo). */
+const LOOP_STATUSES = new Set(["preparing", "starting", "running"]);
 
 /** Cada cuánto se vuelve a comprobar el esquema aunque no haya cambiado nada (ms). */
 const SCHEMA_RECHECK_MS = 60_000;
@@ -35,6 +62,7 @@ export class T3Source {
   private timelineStmt: StatementSync | null = null;
   private versionStmt: StatementSync | null = null;
   private schemaVersionStmt: StatementSync | null = null;
+  private stmts: Partial<Record<"runMetrics" | "tokens" | "loop" | "todayStarts" | "todayRuns" | "todayRequests" | "todayCards" | "todayTokens", StatementSync>> = {};
   private lastError: string | null = null;
   private schemaReport: SchemaReport | null = null;
   private schemaView: SchemaView | null = null;
@@ -159,8 +187,25 @@ export class T3Source {
     this.schemaReport = report;
     if (!changed && (this.threadsStmt || !report.compatible)) return;
     this.schemaView = viewOf(info);
-    this.threadsStmt = report.compatible ? db.prepare(threadsSql(this.schemaView)) : null;
-    this.timelineStmt = this.schemaView.has("actividad") ? db.prepare(TIMELINE_SQL) : null;
+    const view = this.schemaView;
+    this.threadsStmt = report.compatible ? db.prepare(threadsSql(view)) : null;
+    this.timelineStmt = view.has("actividad") ? db.prepare(TIMELINE_SQL) : null;
+    this.stmts = {};
+    if (!report.compatible) return;
+    if (view.has("estado")) {
+      this.stmts.runMetrics = db.prepare(RUN_METRICS_SQL);
+      this.stmts.todayRuns = db.prepare(todayRunsSql(view));
+    }
+    if (view.has("tokens")) {
+      this.stmts.tokens = db.prepare(TOKENS_SQL);
+      this.stmts.todayTokens = db.prepare(TODAY_TOKENS_SQL);
+    }
+    if (view.has("actividad")) {
+      this.stmts.loop = db.prepare(LOOP_SQL);
+      this.stmts.todayCards = db.prepare(todayCardsSql(view));
+    }
+    if (view.has("esperas")) this.stmts.todayRequests = db.prepare(todayRequestsSql(view));
+    this.stmts.todayStarts = db.prepare(TODAY_STARTS_SQL);
   }
 
   /** Último informe del esquema (null si la BD no se ha podido abrir). */
@@ -179,6 +224,7 @@ export class T3Source {
     this.timelineStmt = null;
     this.versionStmt = null;
     this.schemaVersionStmt = null;
+    this.stmts = {};
   }
 
   private fail(error: unknown): never {
@@ -257,7 +303,10 @@ export class T3Source {
       const nowMs = Date.now();
       const agents = buildTree(rows.map((row) => rowToAgent(row, nowMs)));
       const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
-      classifyWaits(agents, new Set(org.nodes.map((n) => n.threadId)));
+      const orchestratorIds = new Set(org.nodes.map((n) => n.threadId));
+      classifyWaits(agents, orchestratorIds);
+      this.addMetrics(agents);
+      applyFamilyTokens(agents, orchestratorIds);
       this.lastError = null;
       return { generatedAt: new Date().toISOString(), source: this.state(true), agents, org };
     } catch (error) {
@@ -269,6 +318,64 @@ export class T3Source {
         agents: [],
         org: { map: { ok: false, error: null, entries: 0 }, nodes: [], warnings: [], scheduled: [] },
       };
+    }
+  }
+
+  /** Duración, tokens y posibles bucles de cada agente (lo que el esquema permita). */
+  private addMetrics(agents: Agent[]): void {
+    const runs = new Map(((this.stmts.runMetrics?.all() ?? []) as unknown as RunMetricsRow[]).map((r) => [r.thread_id, r]));
+    const tokens = new Map(((this.stmts.tokens?.all() ?? []) as unknown as TokenRow[]).map((r) => [r.thread_id, r]));
+    for (const a of agents) {
+      const r = runs.get(a.id);
+      if (r) {
+        a.metrics.runs = r.runs;
+        a.metrics.firstStartedAt = r.first_started_at;
+        a.metrics.lastCompletedAt = r.last_completed_at;
+        a.metrics.busyDoneMs = Math.round(r.busy_done_ms ?? 0);
+      }
+      const t = tokens.get(a.id);
+      if (t) a.metrics.tokens = tokensFromRow(t);
+      if (this.stmts.loop && LOOP_STATUSES.has(a.status)) {
+        a.metrics.loop = detectLoop(this.stmts.loop.all(a.id) as unknown as ToolCallRow[]);
+      }
+    }
+  }
+
+  /** Cronología de hoy. `agents` y `orchestratorIds` son los del último snapshot (para clasificar esperas). */
+  today(agents: Map<string, Agent>, orchestratorIds: Set<string>, now = new Date()): Today {
+    try {
+      this.open();
+      this.ensureSchema();
+    } catch (error) {
+      return this.fail(error);
+    }
+    const since = startOfToday(now);
+    const s = this.stmts;
+    const missing: string[] = [];
+    if (!s.todayRuns) missing.push("qué terminó y qué falló");
+    if (!s.todayRequests && !s.todayCards) missing.push("qué esperó");
+    if (!s.todayTokens) missing.push("tokens");
+    try {
+      const waits = [
+        ...((s.todayRequests?.all(since) ?? []) as unknown as TodayWaitRow[]),
+        ...((s.todayCards?.all(since) ?? []) as unknown as TodayWaitRow[]),
+      ];
+      const tokenRow = s.todayTokens?.get(since) as unknown as Omit<TokenRow, "thread_id"> | undefined;
+      return buildToday(
+        {
+          since,
+          starts: (s.todayStarts?.all(since) ?? []) as unknown as { thread_id: string; created_at: string }[],
+          runs: (s.todayRuns?.all(since) ?? []) as unknown as TodayRunRow[],
+          waits,
+          tokens: tokenRow?.turns ? tokensFromRow(tokenRow) : null,
+          missing,
+        },
+        agents,
+        orchestratorIds,
+        now,
+      );
+    } catch (error) {
+      return this.fail(error);
     }
   }
 

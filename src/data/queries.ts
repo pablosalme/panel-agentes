@@ -270,3 +270,115 @@ ORDER BY title
 
 /** Consulta de threads con el esquema completo esperado (referencia y tests). */
 export const THREADS_SQL = threadsSql(viewOf(fullSchemaInfo()));
+
+// ---------- métricas ----------
+
+/** Por thread: número de runs, inicio del primero, fin del último y suma de lo que duraron. */
+export const RUN_METRICS_SQL = `
+SELECT
+  thread_id,
+  COUNT(*) AS runs,
+  MIN(json_extract(payload_json, '$.startedAt')) AS first_started_at,
+  MAX(completed_at) AS last_completed_at,
+  SUM(CASE WHEN completed_at IS NOT NULL AND json_extract(payload_json, '$.startedAt') IS NOT NULL
+    THEN (julianday(completed_at) - julianday(json_extract(payload_json, '$.startedAt'))) * 86400000 ELSE 0 END) AS busy_done_ms
+FROM ${T.runs}
+WHERE json_extract(payload_json, '$.startedAt') IS NOT NULL
+GROUP BY thread_id
+`;
+
+/**
+ * Tokens por thread, de los turnos del proveedor. `turnTokenUsage` es el consumo de cada turno:
+ * entrada (con la leída de caché) y salida. No hay coste en la BD. `otherUsage` no se suma: en la
+ * BD real crece de turno en turno (es un acumulado sin documentar) y sumarlo inflaría los totales.
+ */
+const tokenSums = `
+  COUNT(*) AS turns,
+  SUM(json_extract(payload_json, '$.turnTokenUsage.inputTokens') IS NOT NULL) AS measured,
+  SUM(json_extract(payload_json, '$.turnTokenUsage.inputTokens')) AS input,
+  SUM(json_extract(payload_json, '$.turnTokenUsage.cachedInputTokens')) AS cached,
+  SUM(json_extract(payload_json, '$.turnTokenUsage.outputTokens')) AS output`;
+
+export const TOKENS_SQL = `
+SELECT thread_id, ${tokenSums}
+FROM ${T.providerTurns}
+GROUP BY thread_id
+`;
+
+export const TODAY_TOKENS_SQL = `
+SELECT ${tokenSums}
+FROM ${T.providerTurns}
+WHERE started_at >= ?
+`;
+
+/** Últimas 20 llamadas a herramientas de un thread, con su firma (herramienta + argumentos). */
+export const LOOP_SQL = `
+SELECT
+  type,
+  json_extract(payload_json, '$.toolName') AS tool,
+  substr(COALESCE(CAST(json_extract(payload_json, '$.input') AS TEXT),
+                  json_extract(payload_json, '$.title'),
+                  json_extract(payload_json, '$.pattern'),
+                  CAST(json_extract(payload_json, '$.patterns') AS TEXT)), 1, 300) AS sig
+FROM ${T.items}
+WHERE thread_id = ? AND type IN ('dynamic_tool','command_execution','file_search','web_search','file_change')
+ORDER BY ordinal DESC
+LIMIT 20
+`;
+
+// ---------- hoy ----------
+
+export const TODAY_STARTS_SQL = `
+SELECT thread_id, created_at FROM ${T.threads}
+WHERE created_at >= ? AND deleted_at IS NULL
+`;
+
+export function todayRunsSql(s: SchemaView): string {
+  const error = s.has("actividad")
+    ? `(
+    SELECT substr(json_extract(err.payload_json, '$.failure.message'), 1, 300)
+    FROM ${T.items} err
+    WHERE r.status = 'failed' AND err.thread_id = r.thread_id AND err.run_id = r.run_id
+      AND err.type = 'error' AND err.status = 'failed'
+    ORDER BY err.updated_at DESC LIMIT 1
+  )`
+    : "NULL";
+  return `
+SELECT r.thread_id, r.run_id, r.status, json_extract(r.payload_json, '$.startedAt') AS started_at, r.completed_at, ${error} AS error
+FROM ${T.runs} r
+WHERE r.completed_at >= ? AND r.status IN ('completed', 'failed')
+`;
+}
+
+export function todayRequestsSql(s: SchemaView): string {
+  const resolved = s.hasColumn(T.requests, "resolved_at") ? "resolved_at" : "NULL";
+  return `
+SELECT runtime_request_id AS id, thread_id, kind, created_at, ${resolved} AS resolved_at, status
+FROM ${T.requests}
+WHERE created_at >= ? AND kind <> 'auth_refresh'
+`;
+}
+
+/**
+ * Tarjetas de espera de hoy que no tienen petición de T3 detrás (secretos, enlaces o las de
+ * proveedores sin peticiones). Solo mira threads con runs de hoy o en marcha, por índice.
+ */
+export function todayCardsSql(s: SchemaView): string {
+  const threadsTouched = s.has("estado")
+    ? `SELECT thread_id FROM ${T.runs} WHERE requested_at >= ?1 OR completed_at >= ?1 OR status IN ${ACTIVE_RUN}`
+    : `SELECT thread_id FROM ${T.threads} WHERE updated_at >= ?1`;
+  const noRequest = s.has("esperas")
+    ? `AND NOT EXISTS (SELECT 1 FROM ${T.requests} req WHERE req.runtime_request_id = json_extract(card.payload_json, '$.requestId'))`
+    : "";
+  return `
+SELECT card.turn_item_id AS id, card.thread_id, card.type AS kind,
+  COALESCE(json_extract(card.payload_json, '$.startedAt'), card.updated_at) AS created_at,
+  json_extract(card.payload_json, '$.completedAt') AS resolved_at,
+  card.status
+FROM ${T.items} card
+WHERE card.thread_id IN (${threadsTouched})
+  AND card.type IN ${WAIT_CARDS}
+  AND COALESCE(json_extract(card.payload_json, '$.startedAt'), card.updated_at) >= ?1
+  ${noRequest}
+`;
+}

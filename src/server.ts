@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { T3Source } from "./data/source.ts";
-import type { Agent, PanelInfo, Snapshot } from "./data/types.ts";
+import type { Agent, PanelInfo, Snapshot, Today } from "./data/types.ts";
 import { Notifier, notifyEnabledFromEnv, osascriptSender } from "./notify.ts";
 
 const HOST = "127.0.0.1"; // nunca 0.0.0.0
@@ -144,6 +144,19 @@ const heartbeat = setInterval(() => {
   for (const res of clients) res.write(": latido\n\n");
 }, 15000);
 
+// ---------- hoy ----------
+
+/** La cronología de hoy se calcula a demanda y se guarda unos segundos (varias pestañas). */
+const TODAY_TTL_MS = 3000;
+let todayCache: { at: number; data: Today } | null = null;
+function todayCached(): Today {
+  if (todayCache && Date.now() - todayCache.at < TODAY_TTL_MS) return todayCache.data;
+  const agents = new Map(current.agents.map((a) => [a.id, a]));
+  const data = source.today(agents, new Set(current.org.nodes.map((n) => n.threadId)));
+  todayCache = { at: Date.now(), data };
+  return data;
+}
+
 // ---------- HTTP ----------
 
 function allowedHost(req: IncomingMessage): boolean {
@@ -213,6 +226,15 @@ const server = createServer((req, res) => {
     try {
       const items = source.timeline(id, Number.isFinite(before) ? before : Number.MAX_SAFE_INTEGER, limit);
       json(res, 200, { thread: id, items, hasMore: items.length === limit });
+    } catch (error) {
+      json(res, 503, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/today") {
+    try {
+      json(res, 200, todayCached());
     } catch (error) {
       json(res, 503, { error: error instanceof Error ? error.message : String(error) });
     }

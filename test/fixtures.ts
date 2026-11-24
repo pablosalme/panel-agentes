@@ -24,6 +24,8 @@ CREATE TABLE scheduled_tasks (task_id TEXT PRIMARY KEY, title TEXT NOT NULL, pro
   webhook_token TEXT, webhook_secret TEXT);
 CREATE TABLE projection_thread_pull_requests (thread_id TEXT NOT NULL, host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL,
   url TEXT NOT NULL, source TEXT NOT NULL, linked_at TEXT NOT NULL, snapshot_json TEXT, stack_json TEXT, PRIMARY KEY (thread_id, host, repository, number));
+CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, provider_thread_id TEXT NOT NULL,
+  node_id TEXT NOT NULL, run_attempt_id TEXT, ordinal INTEGER NOT NULL, status TEXT NOT NULL, started_at TEXT, completed_at TEXT, payload_json TEXT NOT NULL);
 CREATE TABLE effect_sql_migrations (migration_id integer PRIMARY KEY NOT NULL, created_at datetime NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL);
 `;
 
@@ -78,6 +80,13 @@ export function seed(db: DatabaseSync, schema = SCHEMA) {
   );
   db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('q1', 'hijo-2', 'n', NULL, 'user_input', 'pending', ?, NULL, '{}')").run(T0);
   db.prepare("INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('hijo-1', 2)").run();
+  const turn = db.prepare("INSERT INTO orchestration_v2_projection_provider_turns VALUES (?, ?, 'pt', 'n', NULL, ?, 'completed', ?, ?, ?)");
+  const usage = (input: number, cached: number, output: number) =>
+    JSON.stringify({ turnTokenUsage: { inputTokens: input, cachedInputTokens: cached, outputTokens: output, otherUsage: { inputTokens: 999999, outputTokens: 9 } } });
+  turn.run("t-orq-1", "orq", 1, T0, T0, usage(1000, 800, 50));
+  turn.run("t-orq-2", "orq", 2, T0, T0, usage(2000, 1500, 70));
+  turn.run("t-h1-1", "hijo-1", 1, T0, T0, usage(500, 100, 30));
+  turn.run("t-h1-2", "hijo-1", 2, T0, T0, JSON.stringify({ turnTokenUsage: { usageStatus: "unavailable" } }));
   db.prepare(
     "INSERT INTO projection_thread_pull_requests VALUES ('orq', 'github.com', 'org/repo', 42, 'https://example.invalid/pr/42', 'manual', ?, ?, NULL)",
   ).run(T0, JSON.stringify({ state: "open" }));

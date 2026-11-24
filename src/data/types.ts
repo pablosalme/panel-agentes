@@ -96,6 +96,64 @@ export interface WaitInfo {
   reason: string;
 }
 
+/** Tokens según los turnos del proveedor que guarda T3 (no hay coste en la BD). */
+export interface TokenTotals {
+  /** Entrada, incluida la leída de caché. */
+  input: number;
+  /** Parte de la entrada que salió de la caché. */
+  cached: number;
+  output: number;
+  turns: number;
+  /** Turnos con datos de uso (algunos proveedores no los dan). */
+  measured: number;
+}
+
+/** Pista de bucle: la misma llamada repetida muchas veces entre las últimas. */
+export interface LoopSignal {
+  count: number;
+  window: number;
+  /** Herramienta y argumento repetidos, ya enmascarados. */
+  label: string;
+}
+
+export interface AgentMetrics {
+  runs: number;
+  /** Inicio del primer run. */
+  firstStartedAt: string | null;
+  /** Fin del último run terminado. */
+  lastCompletedAt: string | null;
+  /** Suma de lo que duraron los runs terminados (ms). */
+  busyDoneMs: number;
+  tokens: TokenTotals | null;
+  /** Suma de la familia (él y sus descendientes, sin cruzar a otros orquestadores); solo si tiene hijos. */
+  familyTokens: TokenTotals | null;
+  /** Solo se calcula mientras trabaja. */
+  loop: LoopSignal | null;
+}
+
+export interface TodayEvent {
+  at: string;
+  kind: "start" | "done" | "fail" | "wait";
+  threadId: string;
+  /** Error enmascarado (fail) o tipo de petición (wait). */
+  detail: string | null;
+  waitFor?: WaitAudience;
+  resolvedAt?: string | null;
+  /** Duración del run (done, fail) o de la espera (wait). */
+  durationMs?: number | null;
+}
+
+/** Cronología de hoy (desde la medianoche local del servidor). */
+export interface Today {
+  since: string;
+  generatedAt: string;
+  events: TodayEvent[];
+  truncated: boolean;
+  counts: { start: number; done: number; fail: number; waitPablo: number; waitOrq: number };
+  tokens: TokenTotals | null;
+  missing: string[];
+}
+
 export interface Agent {
   id: string;
   title: string;
@@ -134,6 +192,9 @@ export interface Agent {
   lastError: string | null;
   /** Tenía padre en su linaje, pero ese padre ya no existe en T3 (hijo suelto). */
   orphan: boolean;
+  /** Inicio del run activo (para el tiempo trabajando en vivo). */
+  activityStartedAt: string | null;
+  metrics: AgentMetrics;
 }
 
 /** Tabla o columna que el panel usa y no está en la BD de T3 (column null = falta la tabla). */

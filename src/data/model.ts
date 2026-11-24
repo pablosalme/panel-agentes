@@ -384,6 +384,9 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     pullRequests: prs,
     lastError: maskSecrets(row.last_error_message),
     orphan: false,
+    activityStartedAt: row.activity_started_at,
+    // Lo completa source.ts con los runs, los turnos del proveedor y metrics.ts.
+    metrics: { runs: 0, firstStartedAt: null, lastCompletedAt: null, busyDoneMs: 0, tokens: null, familyTokens: null, loop: null },
   };
 }
 

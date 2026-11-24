@@ -112,6 +112,44 @@ describe("T3Source (BD inventada en WAL)", () => {
     for (const secret of ["PROMPT-PRIVADO", "TOKEN-FALSO", "SECRETO-FALSO"]) assert.ok(!json.includes(secret), `no sale ${secret}`);
   });
 
+  it("calcula duraciones y tokens propios y de la familia (sin el otherUsage acumulado)", () => {
+    const source = new T3Source(dir, agentesDir);
+    const snap = source.snapshot();
+    source.close();
+    const byId = new Map(snap.agents.map((a) => [a.id, a]));
+    const orq = byId.get("orq");
+    assert.deepEqual(orq?.metrics.tokens, { input: 3000, cached: 2300, output: 120, turns: 2, measured: 2 });
+    assert.deepEqual(orq?.metrics.familyTokens, { input: 3500, cached: 2400, output: 150, turns: 4, measured: 3 });
+    assert.equal(byId.get("hijo-1")?.metrics.familyTokens?.input, 500, "hijo-1 tiene un subagente sin turnos");
+    assert.equal(orq?.metrics.runs, 1);
+    assert.equal(orq?.metrics.firstStartedAt, T0);
+    assert.equal(byId.get("hijo-1")?.metrics.lastCompletedAt, null, "sigue en marcha");
+    assert.equal(byId.get("hijo-1")?.metrics.loop, null);
+  });
+
+  it("señala un posible bucle en un agente en marcha", () => {
+    const item = writer.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, 'hijo-2', 'r-h2-1', NULL, NULL, NULL, NULL, ?, 'command_execution', 'completed', ?, ?)");
+    for (let i = 0; i < 9; i++) item.run(`loop-${i}`, 10 + i, T0, JSON.stringify({ input: "sleep 30 && gh run view 7" }));
+    const source = new T3Source(dir, agentesDir);
+    const snap = source.snapshot();
+    source.close();
+    assert.deepEqual(snap.agents.find((a) => a.id === "hijo-2")?.metrics.loop, { count: 9, window: 9, label: "Comando «sleep 30 && gh run view 7»" });
+  });
+
+  it("arma la cronología de hoy", () => {
+    const source = new T3Source(dir, agentesDir);
+    const snap = source.snapshot();
+    const byId = new Map(snap.agents.map((a) => [a.id, a]));
+    const today = source.today(byId, new Set(snap.org.nodes.map((n) => n.threadId)), new Date(T0));
+    source.close();
+    assert.equal(today.counts.start, 7, "los borrados no cuentan");
+    assert.deepEqual(today.events.filter((e) => e.kind === "done").map((e) => e.threadId).sort(), ["orq", "sub-1"]);
+    assert.equal(today.events.find((e) => e.kind === "fail")?.detail, "Algo salió mal");
+    assert.deepEqual(today.events.filter((e) => e.kind === "wait").map((e) => [e.threadId, e.waitFor]), [["hijo-2", "orquestador"]]);
+    assert.deepEqual(today.tokens, { input: 3500, cached: 2400, output: 150, turns: 4, measured: 3 });
+    assert.deepEqual(today.missing, []);
+  });
+
   it("es de solo lectura: no puede escribir", () => {
     const source = new T3Source(dir);
     source.snapshot();

@@ -22,7 +22,7 @@ npm run open       # en otra terminal: lo abre en el navegador
 
 ## Qué muestra
 
-Dos vistas (iconos arriba a la derecha):
+Tres vistas (iconos arriba a la derecha): mapa, kanban y Hoy.
 
 - **Mapa de orquestadores** (por defecto). Es como se trabaja en T3: un orquestador por proyecto o subámbito que delega en hijos, el General que da de alta proyectos y el Supervisor que audita. Responde de un vistazo qué orquestadores hay, cuáles trabajan, quién tiene hijos en marcha, qué te espera y quién lleva tiempo parado; el kanban lo dice por estado, pero no por quién.
   - Arriba, **General** y **Supervisor** con su papel y sus tareas programadas («cada día 21:00»).
@@ -30,12 +30,14 @@ Dos vistas (iconos arriba a la derecha):
   - **Una ficha por orquestador**, en el orden del mapa: ámbito (`marca/` atenuado + `web`), proyecto, modelo, tarea programada si tiene, y el resumen de sus hijos con barra de colores y texto («1 en curso · 1 hecho», como lo escriben los orquestadores) más los archivados contados aparte. Debajo, sus hijos vivos con los subagentes anidados (4 y «Ver más»). Franja verde si algo de la familia trabaja, ámbar con campana si algo te espera, atenuada con «parado 4 d» si lleva más de 48 h quieta, un icono si tiene avisos y un pin si está fijado en T3 (dato neutro: desfijar un orquestador es una decisión, no un aviso).
   - **Sin orquestador**: threads de nivel superior que no cuelgan de ninguno.
   - Los archivados no se ven, pero se cuentan en cada ficha y al pie («307 archivados ocultos · mostrar»).
+- **Hoy** (icono de calendario): la cronología del día desde las 00:00, de lo más nuevo a lo más viejo. Qué arrancó (threads creados hoy), qué terminó (el último run completado de cada thread, con su duración; «terminó un turno» si es de nivel superior), qué falló (cada run fallido, con el error enmascarado) y qué esperó a Pablo o a su orquestador (cada petición, con lo que tardó en resolverse o «sigue pendiente»). Arriba, los totales del día como filtros (se pueden sumar) y los tokens de hoy. Respeta los filtros de proyecto, proveedor, tipo y búsqueda; clic en un suceso abre el detalle. Se refresca con cada cambio (como mucho cada 3 s) y cada minuto.
 - **Contadores** grandes por estado arriba: En cola, Trabajando (incluye a quien espera a sus hijos), Esperándote, En pausa, Hecho y Error. Esperándote cuenta solo lo que te espera **a ti** y late si hay algo; al lado, en pequeño, «+N» son los hijos que **esperan a su orquestador** (ver «Qué te espera»). En escritorio y tableta, clic en uno para ver solo esa columna (se pueden sumar varios); en el kanban en móvil son las pestañas.
 - **Chips de proyecto** con su color y cuántos threads tiene; clic para filtrar.
 - **Kanban por estado** con tarjetas compactas: icono de tipo (orquestador, thread, hijo o subagente; el tooltip dice de quién es hijo), título en una línea, franja del color del estado, punto que late si trabaja, campana si te espera, chip de modelo con el color del proveedor, punto de color del proyecto, hijos (verde si alguno está activo), PR y tiempo desde la última actividad. Lo demás sale en tooltips o en el detalle.
 - **Orden y familias**: en cada columna, primero lo que te espera y luego lo más reciente. Los hijos que están en la misma columna que su padre van anidados debajo y se pliegan con su contador; en Pausa, Hecho y Error salen plegados por defecto. El orden es estable: lo que entra en una columna aparece arriba y lo que ya estaba no se mueve con cada actualización. Las columnas vacías quedan como una tira estrecha. Al pasar el ratón por una tarjeta se resalta su familia.
 - **Detalle** (clic en una tarjeta o en la cabecera de una ficha): cajón lateral (a pantalla completa en móvil) con estado, modelo, proyecto, papel en la organización (ámbito, si está en el mapa, fecha de su fichero de estado), avisos, tareas programadas, qué está haciendo, «Abrir en T3», padre e hijos navegables (los archivados, plegados), cronología de mensajes y herramientas (40 por página, se refresca sola) y «Más datos» con ids, rutas y fechas.
-- **Ajustes** (icono de controles): proveedor, tipo, solo activos, ver archivados y tamaño de letra. La búsqueda está en la barra (`/` la enfoca). Todo se recuerda en el navegador.
+- **Métricas**: en las tarjetas de hijos y subagentes, la duración (del primer run al final del último, o hasta ahora si sigue; el tooltip añade el tiempo trabajando y los runs). Reloj de arena rojo si un agente en marcha lleva más de X minutos sin actividad nueva (atascado; X se cambia en Ajustes, 15 por defecto) y flechas en círculo si parece en bucle. En cada ficha del mapa, los tokens de la familia y un aviso con cuántos de la familia están atascados o en bucle. En el detalle, sección «Métricas»: duración, tiempo trabajando, runs, tokens propios y de la familia con su desglose.
+- **Ajustes** (icono de controles): proveedor, tipo, solo activos, ver archivados, minutos para dar a un agente por atascado y tamaño de letra; abajo, el estado de las notificaciones y del esquema de T3. La búsqueda está en la barra (`/` la enfoca). Todo se recuerda en el navegador.
 - **Responsive**: escritorio con columnas lado a lado; tableta con columnas que se desplazan con scroll-snap; móvil (desde 390 px) con una columna cada vez y sin scroll horizontal de página.
 - Modo claro, oscuro o automático. Con «reducir movimiento» del sistema no hay animaciones.
 - Punto de conexión junto al título (verde: en vivo; ámbar: reconectando; rojo: fuente no disponible), aviso si T3 está cerrado y banner si el esquema de T3 no cuadra (qué falta exactamente).
@@ -57,6 +59,14 @@ Cuando aparece algo nuevo que te espera a ti, el servidor manda una notificació
 - No se repiten: una vez por petición (id de la petición de T3) y, como mucho, una por thread y minuto. Más de 3 a la vez se agrupan en una. Las preguntas de hijos a su orquestador no avisan.
 - El texto pasa por el enmascarado de secretos y solo lleva título del thread, proyecto y tipo de petición (nunca el contenido de la pregunta).
 - Se desactivan con `PANEL_NOTIFY=0` (`PANEL_NOTIFY=0 npm start`, o `PANEL_NOTIFY=0 npm run service:install` para el servicio). Ajustes dice si están activadas; no hay interruptor en el navegador porque el servidor solo acepta GET y no guarda estado. Cada aviso queda en el log.
+
+## Métricas: qué es fiable y qué no
+
+- **Duración** y **tiempo trabajando**: de los runs de T3 (`startedAt`, `completed_at`). Un hijo reutilizado para otra tarea suma todo su historial.
+- **Atascado**: en marcha (no esperando a sus hijos ni a nadie) y sin actividad nueva durante X minutos. Un comando largo (tests, una compilación) también lo dispara; el aviso dice qué estaba haciendo para juzgarlo.
+- **Posible bucle**: la misma llamada (herramienta y argumentos idénticos) al menos 8 veces entre las 20 últimas, solo mientras trabaja. Calibrado con la BD real el 2026-11-24: pasa en 4 de 295 threads en toda su historia. Es una pista: un sondeo legítimo («espera y mira») también la da. Se descartó «muchos runs seguidos»: los orquestadores reciben un run por cada hijo que termina y los hijos reutilizados acumulan decenas, así que no distingue un bucle de lo normal.
+- **Tokens**: de `turnTokenUsage` de cada turno del proveedor (`orchestration_v2_projection_provider_turns`): entrada (incluida la leída de caché, que es casi toda) y salida. La familia suma el thread y sus descendientes sin cruzar a otro orquestador. Límites: Claude y Codex los dan; Grok, OpenCode (en parte) y Cursor no, y el panel dice cuántos turnos van sin datos. Los subagentes nativos no tienen turnos propios en T3. `otherUsage` no se suma: en la BD crece de turno en turno (es un acumulado sin documentar) y sumarlo multiplicaría el total.
+- **Coste**: T3 no lo guarda en la BD, así que el panel no lo muestra. Hay un fichero de tarifas (`usage-model-rates.json`) que T3 usa para su propio cálculo, pero estimar el coste con él exigiría replicar su lógica de precios por modelo y caché; queda fuera.
 
 ## Fuente de datos: la base de datos de T3 en solo lectura
 
@@ -119,6 +129,7 @@ src/data/model.ts      estado → columna, tipo de agente, árbol, resúmenes
 src/data/mask.ts       enmascarado de secretos
 src/data/org.ts        mapa de orquestadores, papeles y avisos de configuración
 src/data/schema.ts     tablas y columnas que usa el panel, comprobación del esquema de T3
+src/data/metrics.ts    duración, tokens, atascos, bucles y la cronología de «Hoy»
 public/                index.html, styles.css, app.js (sin dependencias)
 test/                  tests con fixtures inventadas (node --test); fixtures.ts tiene la BD inventada
 ```

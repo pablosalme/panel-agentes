@@ -22,10 +22,23 @@ export const T = {
   providerThreads: "orchestration_v2_projection_provider_threads",
   pullRequests: "projection_thread_pull_requests",
   scheduled: "scheduled_tasks",
+  providerTurns: "orchestration_v2_projection_provider_turns",
   migrations: "effect_sql_migrations",
 } as const;
 
-export type Feature = "threads" | "detalles" | "proyectos" | "contadores" | "estado" | "esperas" | "actividad" | "segundoPlano" | "prs" | "tareas";
+export type Feature =
+  | "threads"
+  | "detalles"
+  | "proyectos"
+  | "contadores"
+  | "estado"
+  | "esperas"
+  | "duracionEsperas"
+  | "actividad"
+  | "segundoPlano"
+  | "prs"
+  | "tareas"
+  | "tokens";
 
 interface Requirement {
   label: string;
@@ -46,6 +59,7 @@ export const REQUIREMENTS: Record<Feature, Requirement> = {
   contadores: { label: "Número de ítems", needs: { [T.itemCounts]: ["thread_id", "item_count"] } },
   estado: { label: "Estados (runs)", needs: { [T.runs]: ["run_id", "thread_id", "ordinal", "status", "requested_at", "completed_at", "payload_json"] } },
   esperas: { label: "Peticiones pendientes", needs: { [T.requests]: ["runtime_request_id", "thread_id", "kind", "status", "created_at"] } },
+  duracionEsperas: { label: "Duración de las esperas en «Hoy»", needs: { [T.requests]: ["resolved_at"] } },
   actividad: { label: "Actividad y cronología", needs: { [T.items]: ["turn_item_id", "thread_id", "run_id", "ordinal", "type", "status", "updated_at", "payload_json"] } },
   segundoPlano: { label: "Trabajo en segundo plano", needs: { [T.providerThreads]: ["provider_thread_id", "thread_id", "payload_json"] } },
   prs: { label: "Pull requests", needs: { [T.pullRequests]: ["thread_id", "number", "url", "repository", "snapshot_json"] } },
@@ -53,6 +67,7 @@ export const REQUIREMENTS: Record<Feature, Requirement> = {
     label: "Tareas programadas",
     needs: { [T.scheduled]: ["task_id", "title", "enabled", "thread_id", "project_id", "schedule_json", "next_run_at", "last_run_at", "last_run_status"] },
   },
+  tokens: { label: "Tokens", needs: { [T.providerTurns]: ["thread_id", "started_at", "payload_json"] } },
 };
 
 /** Columnas presentes por tabla (conjunto vacío = la tabla no existe). */

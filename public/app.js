@@ -10,6 +10,9 @@
  * @typedef {import("../src/data/types.ts").Column} Column
  * @typedef {import("../src/data/types.ts").Org} Org
  * @typedef {import("../src/data/types.ts").OrgNode} OrgNode
+ * @typedef {import("../src/data/types.ts").TokenTotals} TokenTotals
+ * @typedef {import("../src/data/types.ts").Today} Today
+ * @typedef {import("../src/data/types.ts").TodayEvent} TodayEvent
  */
 
 // ---------- constantes ----------
@@ -139,6 +142,10 @@ function loadPrefs() {
     tab: "trabajando",
     /** Familias plegadas o desplegadas a mano. @type {Record<string, boolean>} */
     folded: {},
+    /** Minutos sin actividad nueva para dar a un agente en marcha por atascado. */
+    stuckMin: 15,
+    /** Filtro de la vista «Hoy» por tipo de suceso (vacío = todos). @type {string[]} */
+    todayKinds: [],
   };
   try {
     const saved = JSON.parse(localStorage.getItem("panel-agentes") ?? "{}");
@@ -150,7 +157,9 @@ function loadPrefs() {
     if (!Array.isArray(out.cols)) out.cols = [];
     if (!out.folded || typeof out.folded !== "object") out.folded = {};
     if (!COLUMNS.some((c) => c.id === out.tab)) out.tab = "trabajando";
-    if (out.view !== "kanban" && out.view !== "mapa") out.view = "mapa";
+    if (out.view !== "kanban" && out.view !== "mapa" && out.view !== "hoy") out.view = "mapa";
+    if (!Number.isFinite(out.stuckMin) || out.stuckMin < 2 || out.stuckMin > 240) out.stuckMin = 15;
+    if (!Array.isArray(out.todayKinds)) out.todayKinds = [];
     return out;
   } catch {
     return defaults;
@@ -372,6 +381,81 @@ function waitLabel(a) {
   return waitsPablo(a) ? `Te espera: ${a.waitingOnUser.kind}` : `Espera a su ${parentWord(a)}: ${a.waitingOnUser.kind}`;
 }
 
+// ---------- métricas (mismas reglas que src/data/metrics.ts) ----------
+
+const WORKING = new Set(["preparing", "starting", "running"]);
+
+/** Milisegundos sin actividad nueva si está atascado; 0 si no. @param {Agent} a */
+function stuckFor(a) {
+  if (!WORKING.has(a.status) || a.waitingOnUser) return 0;
+  const idle = Date.now() - Date.parse(a.lastActivityAt);
+  return Number.isFinite(idle) && idle >= prefs.stuckMin * 60000 ? idle : 0;
+}
+
+/** Duración: del primer run al final del último, o hasta ahora si sigue. @param {Agent} a */
+function durationOf(a) {
+  const start = Date.parse(a.metrics.firstStartedAt ?? "");
+  if (!Number.isFinite(start)) return null;
+  const end = LIVE.has(a.status) ? Date.now() : Date.parse(a.metrics.lastCompletedAt ?? "");
+  return Number.isFinite(end) ? Math.max(0, end - start) : null;
+}
+
+/** Tiempo trabajando: runs terminados más el que está en marcha. @param {Agent} a */
+function busyOf(a) {
+  const live = LIVE.has(a.status) && a.status !== "queued" ? Date.now() - Date.parse(a.activityStartedAt ?? "") : 0;
+  return Math.max(0, a.metrics.busyDoneMs) + (Number.isFinite(live) && live > 0 ? live : 0);
+}
+
+/** «45 s», «12 min», «2 h 5 min», «3 d 4 h». @param {number | null} ms */
+function fmtDur(ms) {
+  if (ms === null || !Number.isFinite(ms)) return "—";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  const hrs = Math.floor(m / 60);
+  if (hrs < 24) return m % 60 ? `${hrs} h ${m % 60} min` : `${hrs} h`;
+  const d = Math.floor(hrs / 24);
+  return hrs % 24 ? `${d} d ${hrs % 24} h` : `${d} d`;
+}
+
+const compactNf = new Intl.NumberFormat("es-ES", { notation: "compact", maximumFractionDigits: 1 });
+const pctNf = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 0 });
+
+/** @param {TokenTotals | null | undefined} t */
+function tokenTotal(t) {
+  return t ? t.input + t.output : 0;
+}
+
+/** «850», «12 mil», «3,2 M», «1,7 mil M». @param {number} n */
+function fmtCount(n) {
+  return n >= 1e9 ? `${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(n / 1e9)} mil M` : compactNf.format(n);
+}
+
+/** @param {TokenTotals | null | undefined} t */
+function fmtTokens(t) {
+  return t ? `${fmtCount(tokenTotal(t))} tok` : "—";
+}
+
+/** Desglose para tooltips y el detalle. @param {TokenTotals} t */
+function tokensText(t) {
+  const cache = t.input ? ` (${pctNf.format(t.cached / t.input)} de caché)` : "";
+  const gaps = t.turns - t.measured;
+  return `Entrada ${fmtCount(t.input)}${cache} · salida ${fmtCount(t.output)} · ${plural(t.turns, "turno", "turnos")}${gaps ? ` (${gaps} sin datos de uso)` : ""}`;
+}
+
+/** Pistas de atasco o bucle de un agente, para iconos y tooltips. @param {Agent} a */
+function troubleOf(a) {
+  const stuck = stuckFor(a);
+  const loop = a.metrics.loop;
+  return {
+    stuck,
+    stuckText: stuck ? `Sin actividad nueva desde hace ${fmtDur(stuck)}${a.now?.text ? ` (${a.now.text})` : ""}` : "",
+    loop,
+    loopText: loop ? `Posible bucle: ${loop.label} ${loop.count} veces en las últimas ${loop.window} llamadas` : "",
+  };
+}
+
 // ---------- tarjetas ----------
 
 /** @param {Agent} a */
@@ -401,6 +485,9 @@ function fillCard(el, a, foldable, folded) {
   if (waitsPablo(a)) status.push(h("span", { title: `${waitLabel(a)} · ${a.waitingOnUser?.reason ?? ""}` }, [icon("bell", "ico wait-ico")]));
   else if (waitsOrq(a)) status.push(h("span", { title: `${waitLabel(a)} · ${a.waitingOnUser?.reason ?? ""}` }, [icon("bell", "ico wait-orq-ico")]));
   else if (a.column === "trabajando") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
+  const trouble = troubleOf(a);
+  if (trouble.stuck) status.push(h("span", { title: trouble.stuckText }, [icon("hourglass", "ico stuck-ico")]));
+  if (trouble.loop) status.push(h("span", { title: trouble.loopText }, [icon("loop", "ico loop-ico")]));
   if (a.pinned) status.push(h("span", { title: "Fijado" }, [icon("pin", "ico pin-ico")]));
 
   const meta = [providerChip(a), h("span", { class: "pdot", style: { "--proj": projectColor(a.projectId) }, title: `Proyecto: ${a.projectTitle}` })];
@@ -435,6 +522,21 @@ function fillCard(el, a, foldable, folded) {
   }
   if (a.pullRequests.length) {
     meta.push(h("span", { class: "m pr", title: a.pullRequests.map((pr) => `${pr.repository}#${pr.number}${pr.state ? ` (${pr.state})` : ""}`).join("\n") }, [icon("pr"), String(a.pullRequests.length)]));
+  }
+  if ((a.kind === "hijo" || a.kind === "subagente") && a.metrics.firstStartedAt) {
+    const live = LIVE.has(a.status);
+    const dur = durationOf(a);
+    meta.push(
+      h(
+        "span",
+        {
+          class: "m dur",
+          title: `Duración: ${fmtDur(dur)}${live ? " (sigue)" : ""} · trabajando ${fmtDur(busyOf(a))} · ${plural(a.metrics.runs, "run", "runs")}`,
+          "data-dur-from": live ? a.metrics.firstStartedAt : undefined,
+        },
+        [icon("clock"), fmtDur(dur)],
+      ),
+    );
   }
   meta.push(h("span", { class: "m time", title: `Última actividad: ${fullDate(a.lastActivityAt)}`, "data-ago": a.lastActivityAt }, [ago(a.lastActivityAt)]));
 
@@ -592,7 +694,7 @@ function renderKanban() {
       const folded = kids.length > 0 && isFolded(a, col.id);
       g.el.classList.toggle("collapsed", folded);
       const parentTitle = a.parentId ? store.agents.get(a.parentId)?.title : "";
-      const key = `${JSON.stringify(a)}|${kids.length}|${folded}|${parentTitle}|${store.selected === a.id}|${orgNode(a.id)?.role}`;
+      const key = `${JSON.stringify(a)}|${kids.length}|${folded}|${parentTitle}|${store.selected === a.id}|${orgNode(a.id)?.role}|${stuckFor(a) > 0}|${prefs.stuckMin}`;
       if (cardKeys.get(a.id) !== key) {
         const had = cardKeys.has(a.id);
         fillCard(g.card, a, kids.length, folded);
@@ -821,11 +923,21 @@ function laneEl(a, node, roots, all, stop) {
   else if (a.column === "trabajando" || a.column === "cola") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
   if (warns.length) status.push(h("span", { class: "badge warn", title: warns.map((w) => w.text).join("\n") }, [icon("alert")]));
   if (a.pinned) status.push(h("span", { class: "pin-mark", title: "Fijado en T3" }, [icon("pin", "ico pin-ico")]));
+  const troubled = [a, ...live].map((k) => ({ k, t: troubleOf(k) })).filter((x) => x.t.stuck || x.t.loop);
+  if (troubled.length) {
+    const lines = troubled.map(({ k, t }) => `«${k.title}»: ${[t.stuckText, t.loopText].filter(Boolean).join(" · ")}`);
+    status.unshift(h("span", { class: "badge trouble", title: lines.join("\n") }, [icon(troubled.some((x) => x.t.loop) ? "loop" : "hourglass"), String(troubled.length)]));
+  }
 
   const sub = [];
   if (ROLE_TEXT[role]) sub.push(h("span", { class: "role" }, [ROLE_TEXT[role]]));
   sub.push(h("span", { class: "proj", title: a.workspaceRoot ?? a.projectTitle }, [h("span", { class: "pdot", style: { "--proj": projectColor(a.projectId) } }), a.projectTitle]));
   sub.push(providerChip(a));
+  const famTokens = a.metrics.familyTokens ?? a.metrics.tokens;
+  if (famTokens && tokenTotal(famTokens)) {
+    const scope = a.metrics.familyTokens ? `Tokens de la familia (${plural(all.length + 1, "thread", "threads")})` : "Tokens";
+    sub.push(h("span", { class: "chip plain tok", title: `${scope}: ${tokensText(famTokens)}` }, [icon("coins"), fmtTokens(famTokens)]));
+  }
   for (const t of tasks) {
     sub.push(h("span", { class: "chip plain", title: `Tarea programada «${t.title}»${t.nextRunAt ? ` · próxima ${fullDate(t.nextRunAt)}` : ""}` }, [icon("calendar"), t.schedule || "programada"]));
   }
@@ -913,7 +1025,7 @@ function renderOrg() {
     if (prefs.project && a.projectId !== prefs.project && !anyKid) continue;
     if (prefs.text && !textOk(a) && !anyKid) continue;
     if (prefs.active && !isActive(a) && !anyKid) continue;
-    const sig = JSON.stringify([Math.floor(Date.now() / 600000), a, node, roots.map((k) => [k, k.childIds.map((c) => store.agents.get(c))]), all.length, all.filter((k) => !k.archived).map((k) => [k.column, k.waitingOnUser, k.lastActivityAt]), warningsFor(a.id), scheduledFor(a.id), lanesOpen.has(a.id), store.selected, prefs]);
+    const sig = JSON.stringify([Math.floor(Date.now() / 600000), [a, ...all].map((k) => stuckFor(k) > 0), a, node, roots.map((k) => [k, k.childIds.map((c) => store.agents.get(c))]), all.length, all.filter((k) => !k.archived).map((k) => [k.column, k.waitingOnUser, k.lastActivityAt]), warningsFor(a.id), scheduledFor(a.id), lanesOpen.has(a.id), store.selected, prefs]);
     const entry = { key: a.id, sig, make: () => laneEl(a, node, roots, all, stop) };
     if (node.role === "orquestador") {
       lanes.push(entry);
@@ -996,6 +1108,157 @@ function renderOrg() {
   }
   orgEl.replaceChildren(...parts);
   for (const key of [...laneEls.keys()]) if (![...system, ...lanes].some((e) => e.key === key) && !key.startsWith("__")) laneEls.delete(key);
+}
+
+// ---------- hoy ----------
+
+const todayEl = $("#today");
+const todayState = {
+  /** @type {Today | null} */
+  data: null,
+  loading: false,
+  error: "",
+  timer: 0,
+  sig: "",
+};
+
+async function loadToday() {
+  if (todayState.loading) return;
+  todayState.loading = true;
+  try {
+    const res = await fetch("/api/today");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    todayState.data = /** @type {Today} */ (await res.json());
+    todayState.error = "";
+  } catch (error) {
+    todayState.error = `No se pudo cargar «Hoy» (${error instanceof Error ? error.message : String(error)}). Se reintentará.`;
+  } finally {
+    todayState.loading = false;
+    render();
+  }
+}
+
+/** Refresco agrupado: como mucho uno cada 3 s mientras llegan cambios. */
+function scheduleToday() {
+  if (todayState.timer) return;
+  todayState.timer = window.setTimeout(() => {
+    todayState.timer = 0;
+    void loadToday();
+  }, 3000);
+}
+
+/** @type {{ id: string, label: string, icon: string, col: string }[]} */
+const TODAY_KINDS = [
+  { id: "start", label: "arrancaron", icon: "play", col: "trabajando" },
+  { id: "done", label: "terminaron", icon: "check", col: "hecho" },
+  { id: "fail", label: "fallaron", icon: "alert", col: "error" },
+  { id: "waitPablo", label: "te esperaron", icon: "bell", col: "esperandote" },
+  { id: "waitOrq", label: "esperaron a su orquestador", icon: "bell", col: "pausa" },
+];
+
+/** @param {TodayEvent} e */
+function todayKind(e) {
+  return e.kind === "wait" ? (e.waitFor === "orquestador" ? "waitOrq" : "waitPablo") : e.kind;
+}
+
+/** Texto de un suceso. @param {TodayEvent} e @param {Agent | undefined} a */
+function todayText(e, a) {
+  const child = a && (a.kind === "hijo" || a.kind === "subagente");
+  switch (e.kind) {
+    case "start":
+      return a?.parentId ? `Arrancó (${KIND_LABEL[a.kind].toLowerCase()} de «${store.agents.get(a.parentId)?.title ?? "?"}»)` : "Arrancó";
+    case "done":
+      return `${child ? "Terminó" : "Terminó un turno"}${e.durationMs != null ? ` en ${fmtDur(e.durationMs)}` : ""}`;
+    case "fail":
+      return `Falló${e.durationMs != null ? ` tras ${fmtDur(e.durationMs)}` : ""}`;
+    default: {
+      const who = e.waitFor === "orquestador" ? "Esperó a su orquestador" : "Te esperó";
+      const how = e.resolvedAt ? ` · resuelta en ${fmtDur(e.durationMs ?? null)}` : " · sigue pendiente";
+      return `${who}: ${e.detail ?? "petición"}${how}`;
+    }
+  }
+}
+
+/** Filtros de la barra (proyecto, proveedor, tipo, texto) aplicados a un suceso. @param {Agent | undefined} a */
+function todayMatches(a) {
+  if (!a) return !prefs.project && !prefs.provider && !prefs.kind && !prefs.text;
+  if (prefs.project && a.projectId !== prefs.project) return false;
+  if (prefs.provider && a.provider !== prefs.provider) return false;
+  if (prefs.kind && a.kind !== prefs.kind) return false;
+  if (prefs.text) {
+    const hay = [a.title, a.projectTitle, a.model, a.id].join(" ").toLowerCase();
+    if (!prefs.text.toLowerCase().split(/\s+/).every((/** @type {string} */ w) => hay.includes(w))) return false;
+  }
+  return true;
+}
+
+function renderToday() {
+  const data = todayState.data;
+  const sig = JSON.stringify([data?.generatedAt, todayState.error, todayState.loading && !data, prefs.todayKinds, prefs.project, prefs.provider, prefs.kind, prefs.text, store.selected, store.agents.size]);
+  if (sig === todayState.sig) return;
+  todayState.sig = sig;
+  if (!data) {
+    todayEl.replaceChildren(h("p", { class: "empty" }, [todayState.error || "Cargando…"]));
+    return;
+  }
+  const events = data.events.filter((e) => todayMatches(store.agents.get(e.threadId)));
+  /** @type {Record<string, number>} */
+  const counts = { start: 0, done: 0, fail: 0, waitPablo: 0, waitOrq: 0 };
+  for (const e of events) counts[todayKind(e)] += 1;
+  const shown = prefs.todayKinds.length ? events.filter((e) => prefs.todayKinds.includes(todayKind(e))) : events;
+  const day = new Date(data.since).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+
+  const chips = TODAY_KINDS.map((k) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: `tchip${counts[k.id] ? "" : " zero"}`,
+        "data-col": k.col,
+        "data-kind": k.id,
+        "aria-pressed": String(prefs.todayKinds.includes(k.id)),
+        title: prefs.todayKinds.includes(k.id) ? "Quitar filtro" : "Ver solo estos (suma más de uno)",
+        onclick: () => {
+          prefs.todayKinds = prefs.todayKinds.includes(k.id) ? prefs.todayKinds.filter((/** @type {string} */ x) => x !== k.id) : [...prefs.todayKinds, k.id];
+          savePrefs();
+          render();
+        },
+      },
+      [icon(k.icon), h("b", {}, [String(counts[k.id])]), k.label],
+    ),
+  );
+  if (data.tokens) chips.push(h("span", { class: "tchip static", title: `Tokens de hoy (todos los threads): ${tokensText(data.tokens)}` }, [icon("coins"), h("b", {}, [fmtTokens(data.tokens)])]));
+
+  const rows = shown.map((e) => {
+    const a = store.agents.get(e.threadId);
+    const k = /** @type {{ id: string, label: string, icon: string, col: string }} */ (TODAY_KINDS.find((x) => x.id === todayKind(e)));
+    return h("li", { class: `ev${store.selected === e.threadId ? " selected" : ""}`, "data-col": k.col, "data-kind": k.id }, [
+      h("span", { class: "ev-time", title: fullDate(e.at) }, [clock(e.at)]),
+      h("span", { class: "ev-ico" }, [icon(k.icon)]),
+      h("div", { class: "ev-body" }, [
+        a
+          ? h("button", { type: "button", class: "ev-title", title: `${a.title} · abrir detalle`, onclick: () => select(a.id) }, [
+              h("span", { class: "pdot", style: { "--proj": projectColor(a.projectId) } }),
+              h("span", { class: "k-mini" }, [icon(orgNode(a.id)?.role === "supervisor" ? "shield" : a.kind)]),
+              h("span", {}, [a.title]),
+            ])
+          : h("span", { class: "ev-title gone" }, [`Thread que ya no existe (${e.threadId.slice(0, 24)}…)`]),
+        h("span", { class: "ev-what" }, [todayText(e, a)]),
+        e.kind === "fail" && e.detail ? h("span", { class: "ev-detail" }, [e.detail]) : null,
+      ]),
+    ]);
+  });
+
+  todayEl.replaceChildren(
+    h("div", { class: "today-head" }, [
+      h("h2", { class: "org-title" }, [`Hoy · ${day}`, h("span", { class: "org-meta" }, [h("span", {}, [`actualizado ${clock(data.generatedAt)}`])])]),
+      h("div", { class: "tchips" }, chips),
+      data.missing.length ? h("p", { class: "d-note" }, [`Sin datos de ${data.missing.join(", ")}: el esquema de T3 no los tiene.`]) : null,
+      todayState.error ? h("div", { class: "banner error" }, [todayState.error]) : null,
+    ]),
+    rows.length ? h("ol", { class: "today-list" }, rows) : h("p", { class: "empty" }, [events.length ? "Nada de este tipo con estos filtros" : "Hoy no ha pasado nada todavía"]),
+    ...(data.truncated ? [h("p", { class: "d-note" }, ["Se muestran los 600 sucesos más recientes."])] : []),
+  );
 }
 
 // ---------- cajón de detalle ----------
@@ -1112,6 +1375,26 @@ function orgBox(a) {
   ]);
 }
 
+/** Duración, tokens y pistas de atasco o bucle. @param {Agent} a */
+function metricsBox(a) {
+  const m = a.metrics;
+  const trouble = troubleOf(a);
+  const items = [];
+  if (m.firstStartedAt) {
+    items.push(...kv("Duración", `${fmtDur(durationOf(a))}${LIVE.has(a.status) ? " y sigue" : ""}`));
+    items.push(...kv("Trabajando", `${fmtDur(busyOf(a))} en ${plural(m.runs, "run", "runs")}`));
+  }
+  if (m.tokens) items.push(...kv("Tokens", h("span", { title: tokensText(m.tokens) }, [`${fmtTokens(m.tokens)} · ${tokensText(m.tokens)}`])));
+  if (m.familyTokens) items.push(...kv("Familia", `${fmtTokens(m.familyTokens)} · ${tokensText(m.familyTokens)}`));
+  if (!items.length && !trouble.stuck && !trouble.loop) return null;
+  return h("div", { class: "d-section d-metrics" }, [
+    h("h3", {}, [icon("clock"), "Métricas"]),
+    trouble.stuck ? h("p", { class: "trouble-line" }, [icon("hourglass"), `Atascado: ${trouble.stuckText.toLowerCase()}. Umbral: ${prefs.stuckMin} min (Ajustes).`]) : null,
+    trouble.loop ? h("p", { class: "trouble-line" }, [icon("loop"), `${trouble.loopText}. Es una pista: un sondeo legítimo también la da.`]) : null,
+    items.length ? h("dl", { class: "kv" }, items) : null,
+  ]);
+}
+
 function closeButton() {
   return h("button", { type: "button", class: "icon-btn d-close", "aria-label": "Cerrar detalle", title: "Cerrar (Esc)", onclick: () => select(null) }, [icon("close")]);
 }
@@ -1202,6 +1485,7 @@ function renderDetail() {
       ]),
       orgBox(a),
       h("div", { class: `now${live ? " live" : ""}` }, [icon(a.now?.icon ?? "dot"), h("span", {}, [nowText])]),
+      metricsBox(a),
       t3Link ? h("div", { class: "d-actions" }, [h("a", { class: "btn primary", href: t3Link, title: "Abre este thread en T3 Code" }, [icon("external"), "Abrir en T3"])]) : null,
       relations.length ? h("div", { class: "d-section" }, [h("h3", {}, [icon("branch"), "Padre"]), h("div", { class: "rel-list" }, relations)]) : null,
       kids.length ? h("div", { class: "d-section" }, [h("h3", {}, [icon("branch"), `Hijos · ${kids.length}`]), h("div", { class: "rel-list" }, kids.map((k) => buildCard(k)))]) : null,
@@ -1417,6 +1701,7 @@ function render() {
     renderStats();
     renderStatus();
     if (store.view === "kanban") renderKanban();
+    else if (store.view === "hoy") renderToday();
     else renderOrg();
     renderDetail();
     if (store.agents.size) store.rendered = true;
@@ -1472,6 +1757,7 @@ function connect() {
     store.lastCheckAt = Date.now();
     render();
     refreshTimelineIfNeeded(patch.upserts);
+    if (store.view === "hoy" && (patch.upserts.length || patch.removes.length)) scheduleToday();
   });
   es.addEventListener("tick", (ev) => {
     const tick = /** @type {{ generatedAt: string, source: SourceState }} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
@@ -1499,7 +1785,9 @@ function applyView() {
   }
   board.hidden = store.view !== "kanban";
   orgEl.hidden = store.view !== "mapa";
+  todayEl.hidden = store.view !== "hoy";
   document.body.dataset.view = store.view;
+  if (store.view === "hoy") void loadToday();
   render();
 }
 
@@ -1558,6 +1846,15 @@ function bindControls() {
       render();
     });
   }
+  const stuckInput = /** @type {HTMLInputElement} */ ($("#f-stuck"));
+  stuckInput.value = String(prefs.stuckMin);
+  stuckInput.addEventListener("change", () => {
+    const v = Math.round(Number(stuckInput.value));
+    prefs.stuckMin = Number.isFinite(v) ? Math.min(240, Math.max(2, v)) : 15;
+    stuckInput.value = String(prefs.stuckMin);
+    savePrefs();
+    render();
+  });
   $("#menu-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     setMenu($("#menu").hidden);
@@ -1609,14 +1906,29 @@ function bindControls() {
   });
 }
 
-// Refresca los tiempos relativos sin repintar las tarjetas.
+// Refresca los tiempos relativos y las duraciones en marcha sin repintar las tarjetas.
 setInterval(() => {
   for (const el of document.querySelectorAll("[data-ago]")) {
     const d = /** @type {HTMLElement} */ (el).dataset;
     el.textContent = `${d.prefix ?? ""}${ago(d.ago)}`;
   }
+  for (const el of document.querySelectorAll("[data-dur-from]")) {
+    const from = Date.parse(/** @type {HTMLElement} */ (el).dataset.durFrom ?? "");
+    const last = el.lastChild;
+    if (Number.isFinite(from) && last && last.nodeType === Node.TEXT_NODE) last.textContent = fmtDur(Date.now() - from);
+  }
   renderStatus();
 }, 5000);
+
+// Atascos: dependen de la hora, así que se repinta cada 30 s (solo cambia lo que cruza el umbral).
+setInterval(() => {
+  if (!document.hidden) render();
+}, 30000);
+
+// «Hoy» se refresca solo cada minuto aunque no llegue nada (cambio de día, esperas resueltas).
+setInterval(() => {
+  if (store.view === "hoy" && !document.hidden) void loadToday();
+}, 60000);
 
 buildStats();
 buildColumns();
