@@ -93,9 +93,14 @@ export function threadsSql(s: SchemaView): string {
     WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
     ORDER BY req.created_at DESC LIMIT 1
   ) AS pending_request_at`,
+      `(
+    SELECT req.runtime_request_id FROM ${T.requests} req
+    WHERE req.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
+    ORDER BY req.created_at DESC LIMIT 1
+  ) AS pending_request_id`,
     );
   } else {
-    cols.push("NULL AS pending_request_kind", "NULL AS pending_request_at");
+    cols.push("NULL AS pending_request_kind", "NULL AS pending_request_at", "NULL AS pending_request_id");
   }
   if (actividad) {
     cols.push(
@@ -114,6 +119,13 @@ export function threadsSql(s: SchemaView): string {
     ORDER BY card.updated_at DESC LIMIT 1
   ) AS waiting_card_at`,
       `(
+    SELECT card.turn_item_id FROM ${T.items} card
+    WHERE card.thread_id = t.thread_id
+      AND card.status IN ('pending','waiting')
+      AND card.type IN ${WAIT_CARDS}
+    ORDER BY card.updated_at DESC LIMIT 1
+  ) AS waiting_card_id`,
+      `(
     SELECT COUNT(*) FROM ${T.items} bg
     WHERE bg.thread_id = t.thread_id AND bg.type = 'subagent'
       AND bg.status IN ('pending','running','waiting')
@@ -131,7 +143,7 @@ export function threadsSql(s: SchemaView): string {
   ) AS bg_commands`,
     );
   } else {
-    cols.push("NULL AS waiting_card_type", "NULL AS waiting_card_at", "0 AS bg_subagents", "0 AS bg_tools", "0 AS bg_commands");
+    cols.push("NULL AS waiting_card_type", "NULL AS waiting_card_at", "NULL AS waiting_card_id", "0 AS bg_subagents", "0 AS bg_tools", "0 AS bg_commands");
   }
   if (s.has("segundoPlano")) {
     const activeFilter = s.hasColumn(T.threads, "active_provider_thread_id")

@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { T3Source } from "./data/source.ts";
-import type { Agent, Snapshot } from "./data/types.ts";
+import type { Agent, PanelInfo, Snapshot } from "./data/types.ts";
+import { Notifier, notifyEnabledFromEnv, osascriptSender } from "./notify.ts";
 
 const HOST = "127.0.0.1"; // nunca 0.0.0.0
 const DEFAULT_PORT = 4517;
@@ -44,6 +45,9 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 // ---------- estado en vivo ----------
 
+const notifyConfig = notifyEnabledFromEnv();
+const panelInfo: PanelInfo = { notify: notifyConfig };
+
 let current: Snapshot = source.snapshot();
 let serialized = new Map<string, string>(current.agents.map((a) => [a.id, JSON.stringify(a)]));
 let orgJson = JSON.stringify(current.org);
@@ -56,6 +60,16 @@ function log(level: "info" | "warn" | "error", message: string): void {
   const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
   if (level === "info") console.log(line);
   else console.error(line);
+}
+
+const notifier = new Notifier(notifyConfig.enabled ? osascriptSender((message) => log("warn", message)) : null);
+
+/** Notifica lo nuevo que espera a Pablo (solo con datos buenos de la fuente). */
+function notifyWaits(): void {
+  if (!current.source.ok) return;
+  for (const n of notifier.update(current.agents)) {
+    log("info", `${notifier.enabled ? "Notificación" : "Notificación (desactivada)"}: ${n.subtitle} · ${n.message}`);
+  }
 }
 
 /** Avisa en el log cuando cambia el resultado de la comprobación del esquema. */
@@ -103,6 +117,7 @@ function rebuild(): void {
     current = { ...current, generatedAt: next.generatedAt, source: next.source };
   }
   logSchema();
+  notifyWaits();
   if (upserts.length || removes.length || sourceChanged || orgChanged) {
     broadcast("patch", { generatedAt: current.generatedAt, source: current.source, upserts, removes, ...(orgChanged ? { org: current.org } : {}) });
   } else {
@@ -176,14 +191,14 @@ const server = createServer((req, res) => {
       Connection: "keep-alive",
     });
     res.write("retry: 2000\n\n");
-    send(res, "snapshot", current);
+    send(res, "snapshot", { ...current, panel: panelInfo });
     clients.add(res);
     req.on("close", () => clients.delete(res));
     return;
   }
 
   if (url.pathname === "/api/snapshot") {
-    json(res, 200, current);
+    json(res, 200, { ...current, panel: panelInfo });
     return;
   }
 
@@ -213,6 +228,11 @@ const server = createServer((req, res) => {
         : null,
       source: current.source,
       agents: current.agents.length,
+      waiting: {
+        pablo: current.agents.filter((a) => a.waitingOnUser?.for === "pablo" && !a.archived).length,
+        orquestador: current.agents.filter((a) => a.waitingOnUser?.for === "orquestador" && !a.archived).length,
+      },
+      notifications: notifyConfig,
       clients: clients.size,
       uptimeSec: Math.round(process.uptime()),
     });
@@ -237,7 +257,9 @@ server.listen(PORT, HOST, () => {
     : `fuente no disponible (${current.source.error}); reintento cada ${RETRY_MS / 1000} s`;
   log("info", `Panel de agentes en http://${HOST}:${PORT} (pid ${process.pid}, Node ${process.versions.node})`);
   log(current.source.ok ? "info" : "warn", state);
+  log("info", `Notificaciones de macOS ${notifyConfig.reason}`);
   logSchema();
+  notifyWaits();
   if (process.stdout.isTTY) console.log("  Solo lectura. Ctrl+C para parar.");
 });
 

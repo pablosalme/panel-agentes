@@ -101,6 +101,8 @@ const store = {
   source: null,
   /** @type {Org | null} */
   org: null,
+  /** @type {import("../src/data/types.ts").PanelInfo | null} */
+  panel: null,
   generatedAt: "",
   lastChangeAt: 0,
   lastCheckAt: 0,
@@ -348,9 +350,26 @@ function isFolded(a, col) {
   return typeof manual === "boolean" ? manual : FOLDED_BY_DEFAULT.has(col);
 }
 
+/** ¿Espera a Pablo (y no a su orquestador)? @param {Agent} a */
+function waitsPablo(a) {
+  return a.waitingOnUser?.for === "pablo";
+}
+
+/** ¿Espera a que su orquestador (o su padre) le conteste? @param {Agent} a */
+function waitsOrq(a) {
+  return a.waitingOnUser?.for === "orquestador";
+}
+
+/** «orquestador» si el padre lo es; si no, «padre». @param {Agent} a */
+function parentWord(a) {
+  const parent = a.parentId ? store.agents.get(a.parentId) : undefined;
+  return parent && (parent.kind === "orquestador" || orgNode(parent.id)) ? "orquestador" : "padre";
+}
+
 /** @param {Agent} a */
 function waitLabel(a) {
-  return a.waitingOnUser ? `Te espera: ${a.waitingOnUser.kind}` : "";
+  if (!a.waitingOnUser) return "";
+  return waitsPablo(a) ? `Te espera: ${a.waitingOnUser.kind}` : `Espera a su ${parentWord(a)}: ${a.waitingOnUser.kind}`;
 }
 
 // ---------- tarjetas ----------
@@ -367,7 +386,7 @@ function providerChip(a) {
  */
 function fillCard(el, a, foldable, folded) {
   const keepEnter = el.classList.contains("enter");
-  el.className = ["card", `kind-${a.kind}`, a.waitingOnUser ? "waits-user" : "", a.archived ? "archived" : "", store.selected === a.id ? "selected" : "", keepEnter ? "enter" : ""]
+  el.className = ["card", `kind-${a.kind}`, waitsPablo(a) ? "waits-user" : "", waitsOrq(a) ? "waits-orq" : "", a.archived ? "archived" : "", store.selected === a.id ? "selected" : "", keepEnter ? "enter" : ""]
     .filter(Boolean)
     .join(" ");
   el.dataset.col = a.column;
@@ -379,7 +398,8 @@ function fillCard(el, a, foldable, folded) {
   const shownTitle = a.kind === "orquestador" ? a.title.replace(/^Orquestador\s*·\s*/u, "") : a.title;
 
   const status = [];
-  if (a.waitingOnUser) status.push(h("span", { title: waitLabel(a) }, [icon("bell", "ico wait-ico")]));
+  if (waitsPablo(a)) status.push(h("span", { title: `${waitLabel(a)} · ${a.waitingOnUser?.reason ?? ""}` }, [icon("bell", "ico wait-ico")]));
+  else if (waitsOrq(a)) status.push(h("span", { title: `${waitLabel(a)} · ${a.waitingOnUser?.reason ?? ""}` }, [icon("bell", "ico wait-orq-ico")]));
   else if (a.column === "trabajando") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
   if (a.pinned) status.push(h("span", { title: "Fijado" }, [icon("pin", "ico pin-ico")]));
 
@@ -552,7 +572,7 @@ function renderKanban() {
     const info = (a) => {
       const cached = infoMemo.get(a.id);
       if (cached) return cached;
-      const out = { waiting: a.waitingOnUser !== null, last: a.lastActivityAt };
+      const out = { waiting: waitsPablo(a), last: a.lastActivityAt };
       infoMemo.set(a.id, out);
       for (const k of kidsOf(a)) {
         const ki = info(k);
@@ -715,7 +735,12 @@ function colOk(a) {
 
 /** Orden dentro de una ficha: te espera, vivo, y lo más nuevo (por creación: no salta). @param {Agent} x @param {Agent} y */
 function laneOrder(x, y) {
-  return (x.waitingOnUser ? 0 : 1) - (y.waitingOnUser ? 0 : 1) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.createdAt.localeCompare(x.createdAt) || x.id.localeCompare(y.id);
+  return waitRank(x) - waitRank(y) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.createdAt.localeCompare(x.createdAt) || x.id.localeCompare(y.id);
+}
+
+/** 0 si te espera, 1 si espera a su orquestador, 2 si nada. @param {Agent} a */
+function waitRank(a) {
+  return waitsPablo(a) ? 0 : waitsOrq(a) ? 1 : 2;
 }
 
 /**
@@ -723,9 +748,10 @@ function laneOrder(x, y) {
  * @param {Agent[]} kids hijos no archivados
  */
 function kidsSummary(kids) {
-  const n = { espera: 0, curso: 0, pausa: 0, hecho: 0, error: 0 };
+  const n = { espera: 0, esperaOrq: 0, curso: 0, pausa: 0, hecho: 0, error: 0 };
   for (const k of kids) {
-    if (k.column === "esperandote") n.espera += 1;
+    if (waitsPablo(k)) n.espera += 1;
+    else if (waitsOrq(k)) n.esperaOrq += 1;
     else if (k.column === "cola" || k.column === "trabajando") n.curso += 1;
     else if (k.column === "pausa") n.pausa += 1;
     else if (k.column === "hecho") n.hecho += 1;
@@ -733,12 +759,14 @@ function kidsSummary(kids) {
   }
   const parts = [];
   if (n.espera) parts.push(n.espera === 1 ? "1 te espera" : `${n.espera} te esperan`);
+  if (n.esperaOrq) parts.push(n.esperaOrq === 1 ? "1 espera al orquestador" : `${n.esperaOrq} esperan al orquestador`);
   if (n.curso) parts.push(`${n.curso} en curso`);
   if (n.pausa) parts.push(`${n.pausa} en pausa`);
   if (n.hecho) parts.push(plural(n.hecho, "hecho", "hechos"));
   if (n.error) parts.push(`${n.error} con error`);
   const bar = /** @type {[Column, number][]} */ ([
     ["esperandote", n.espera],
+    ["esperaorq", n.esperaOrq],
     ["trabajando", n.curso],
     ["pausa", n.pausa],
     ["hecho", n.hecho],
@@ -777,7 +805,8 @@ function laneEl(a, node, roots, all, stop) {
   const familyActive = isActive(a) || live.some(isActive);
   const last = [a, ...all].reduce((m, k) => (k.lastActivityAt > m ? k.lastActivityAt : m), "");
   const stale = !familyActive && Date.now() - Date.parse(last) > STALE_MS;
-  const waiting = (a.waitingOnUser ? 1 : 0) + live.filter((k) => k.waitingOnUser).length;
+  const waiting = (waitsPablo(a) ? 1 : 0) + live.filter(waitsPablo).length;
+  const waitingOrq = live.filter(waitsOrq).length;
   const warns = warningsFor(a.id);
   const tasks = scheduledFor(a.id);
   const role = node?.role ?? "orquestador";
@@ -787,6 +816,7 @@ function laneEl(a, node, roots, all, stop) {
   const hidden = roots.length - shownRoots.length;
 
   const status = [];
+  if (waitingOrq) status.push(h("span", { class: "badge wait-orq", title: `${waitingOrq === 1 ? "1 hijo espera" : `${waitingOrq} hijos esperan`} a que el orquestador les conteste` }, [icon("bell"), String(waitingOrq)]));
   if (waiting) status.push(h("span", { class: "badge wait", title: `${waiting} ${waiting === 1 ? "cosa te espera" : "cosas te esperan"}` }, [icon("bell"), String(waiting)]));
   else if (a.column === "trabajando" || a.column === "cola") status.push(h("span", { class: "live-dot", title: STATUS_LABEL[a.status] ?? a.status }));
   if (warns.length) status.push(h("span", { class: "badge warn", title: warns.map((w) => w.text).join("\n") }, [icon("alert")]));
@@ -1100,7 +1130,7 @@ function renderDetail() {
   const env = store.source?.environmentId;
   const t3Link = env ? `t3-thread://v2/${encodeURIComponent(env)}/${a.id}` : null;
   const allKids = /** @type {Agent[]} */ (a.childIds.map((cid) => store.agents.get(cid)).filter(Boolean));
-  const byRecent = (/** @type {Agent} */ x, /** @type {Agent} */ y) => (x.waitingOnUser ? 0 : 1) - (y.waitingOnUser ? 0 : 1) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.lastActivityAt.localeCompare(x.lastActivityAt);
+  const byRecent = (/** @type {Agent} */ x, /** @type {Agent} */ y) => waitRank(x) - waitRank(y) || (isActive(x) ? 0 : 1) - (isActive(y) ? 0 : 1) || y.lastActivityAt.localeCompare(x.lastActivityAt);
   const kids = allKids.filter((k) => !k.archived).sort(byRecent);
   const archivedKids = allKids.filter((k) => k.archived).sort(byRecent);
   const live = LIVE.has(a.status);
@@ -1154,9 +1184,16 @@ function renderDetail() {
   detailInner.replaceChildren(
     ...[
       h("div", { class: "d-head" }, [h("span", { class: `k kind-${a.kind}`, title: KIND_LABEL[a.kind] }, [icon(a.kind)]), h("h2", {}, [a.title]), closeButton()]),
-      a.waitingOnUser ? h("div", { class: "wait-alert" }, [icon("bell"), `${waitLabel(a)} · ${clock(a.waitingOnUser.since)}`]) : null,
+      a.waitingOnUser
+        ? h("div", { class: `wait-alert${waitsOrq(a) ? " orq" : ""}` }, [
+            icon("bell"),
+            h("span", {}, [`${waitLabel(a)} · ${clock(a.waitingOnUser.since)}`, h("small", {}, [a.waitingOnUser.reason])]),
+          ])
+        : null,
       h("div", { class: "d-row" }, [
-        h("span", { class: "chip state-chip", "data-col": a.column, title: `Columna: ${COLUMNS.find((c) => c.id === a.column)?.title}` }, [a.waitingOnUser ? "Te espera" : STATUS_LABEL[a.status] ?? a.status]),
+        h("span", { class: "chip state-chip", "data-col": a.column, title: `Columna: ${COLUMNS.find((c) => c.id === a.column)?.title}` }, [
+          waitsPablo(a) ? "Te espera" : waitsOrq(a) ? `Espera a su ${parentWord(a)}` : STATUS_LABEL[a.status] ?? a.status,
+        ]),
         h("span", { class: "chip plain", title: `En este estado desde ${fullDate(a.statusSince)}` }, [icon("clock"), ago(a.statusSince)]),
         providerChip(a),
         h("span", { class: "chip", style: { "--prov": projectColor(a.projectId) }, title: a.workspaceRoot ?? a.projectTitle }, [a.projectTitle]),
@@ -1193,17 +1230,19 @@ const connEl = $("#conn");
 const connText = $("#conn-text");
 const updatedEl = $("#updated");
 const schemaEl = $("#schema-info");
+const notifyEl = $("#notify-info");
 const banner = $("#banner");
 const statsEl = $("#stats");
 const projectsEl = $("#projects");
-/** @type {Map<Column, { btn: HTMLElement, n: HTMLElement }>} */
+/** @type {Map<Column, { btn: HTMLElement, n: HTMLElement, plus: HTMLElement }>} */
 const statEls = new Map();
 
 function buildStats() {
   for (const col of COLUMNS) {
     const n = h("span", { class: "n" }, ["0"]);
+    const plus = h("span", { class: "plus", hidden: true });
     const btn = h("button", { type: "button", class: "stat", "data-col": col.id, title: col.title, "aria-pressed": "false" }, [
-      n,
+      h("span", { class: "nn" }, [n, plus]),
       h("span", { class: "l" }, [h("span", { class: "l-long" }, [col.title]), h("span", { class: "l-short" }, [col.short])]),
     ]);
     btn.addEventListener("click", () => {
@@ -1217,7 +1256,7 @@ function buildStats() {
       render();
     });
     statsEl.append(btn);
-    statEls.set(col.id, { btn, n });
+    statEls.set(col.id, { btn, n, plus });
   }
 }
 
@@ -1230,16 +1269,26 @@ function renderStats() {
   const mobile = tabsMode();
   /** @type {Map<string, number>} */
   const counts = new Map();
-  for (const a of store.agents.values()) if (matches(a)) counts.set(a.column, (counts.get(a.column) ?? 0) + 1);
+  let orqWaits = 0;
+  for (const a of store.agents.values()) {
+    if (!matches(a)) continue;
+    if (waitsOrq(a)) orqWaits += 1;
+    else counts.set(a.column, (counts.get(a.column) ?? 0) + 1);
+  }
   for (const col of COLUMNS) {
-    const parts = /** @type {{ btn: HTMLElement, n: HTMLElement }} */ (statEls.get(col.id));
+    const parts = /** @type {{ btn: HTMLElement, n: HTMLElement, plus: HTMLElement }} */ (statEls.get(col.id));
     const n = counts.get(col.id) ?? 0;
+    const extra = col.id === "esperandote" ? orqWaits : 0;
     parts.n.textContent = String(n);
-    parts.btn.classList.toggle("zero", n === 0);
+    parts.plus.textContent = extra ? `+${extra}` : "";
+    parts.plus.hidden = !extra;
+    parts.plus.title = extra ? `${extra === 1 ? "1 hijo espera" : `${extra} hijos esperan`} a su orquestador` : "";
+    parts.btn.classList.toggle("zero", n === 0 && !extra);
     parts.btn.classList.toggle("hot", col.id === "esperandote" && n > 0);
     parts.btn.setAttribute("aria-pressed", String(!mobile && prefs.cols.includes(col.id)));
     parts.btn.setAttribute("aria-current", String(mobile && prefs.tab === col.id));
-    parts.btn.title = mobile ? `Ver «${col.title}»` : prefs.cols.includes(col.id) ? `Quitar filtro «${col.title}»` : `Mostrar solo «${col.title}» (suma más de una)`;
+    const what = col.id === "esperandote" ? `Te esperan a ti: ${n}${extra ? ` · esperan a su orquestador: ${extra}` : ""}. ` : "";
+    parts.btn.title = `${what}${mobile ? `Ver «${col.title}»` : prefs.cols.includes(col.id) ? `Quitar filtro «${col.title}»` : `Mostrar solo «${col.title}» (suma más de una)`}`;
   }
   statsEl.classList.toggle("filtering", !mobile && prefs.cols.length > 0);
   const waiting = counts.get("esperandote") ?? 0;
@@ -1301,6 +1350,9 @@ function renderStatus() {
   connText.textContent = text;
   updatedEl.textContent = `${text} · ${changedText}`;
 
+  const notify = store.panel?.notify;
+  notifyEl.textContent = notify ? `Notificaciones de macOS: ${notify.reason}` : "";
+  notifyEl.hidden = !notify;
   const schema = src?.schema ?? null;
   schemaEl.textContent = schema ? schema.summary : "";
   schemaEl.hidden = !schema || schema.ok;
@@ -1402,6 +1454,7 @@ function connect() {
     store.agents = new Map(snap.agents.map((a) => [a.id, a]));
     store.source = snap.source;
     store.org = snap.org ?? null;
+    store.panel = snap.panel ?? null;
     store.generatedAt = snap.generatedAt;
     store.lastChangeAt = Date.now();
     store.lastCheckAt = Date.now();

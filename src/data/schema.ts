@@ -45,7 +45,7 @@ export const REQUIREMENTS: Record<Feature, Requirement> = {
   proyectos: { label: "Nombres de proyecto", needs: { [T.projects]: ["project_id", "title", "workspace_root"] } },
   contadores: { label: "Número de ítems", needs: { [T.itemCounts]: ["thread_id", "item_count"] } },
   estado: { label: "Estados (runs)", needs: { [T.runs]: ["run_id", "thread_id", "ordinal", "status", "requested_at", "completed_at", "payload_json"] } },
-  esperas: { label: "Peticiones pendientes", needs: { [T.requests]: ["thread_id", "kind", "status", "created_at"] } },
+  esperas: { label: "Peticiones pendientes", needs: { [T.requests]: ["runtime_request_id", "thread_id", "kind", "status", "created_at"] } },
   actividad: { label: "Actividad y cronología", needs: { [T.items]: ["turn_item_id", "thread_id", "run_id", "ordinal", "type", "status", "updated_at", "payload_json"] } },
   segundoPlano: { label: "Trabajo en segundo plano", needs: { [T.providerThreads]: ["provider_thread_id", "thread_id", "payload_json"] } },
   prs: { label: "Pull requests", needs: { [T.pullRequests]: ["thread_id", "number", "url", "repository", "snapshot_json"] } },

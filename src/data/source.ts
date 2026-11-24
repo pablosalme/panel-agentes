@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import { buildTree, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
+import { buildTree, classifyWaits, type RawTimelineRow, rowToAgent, timelineItem } from "./model.ts";
 import { analyzeOrg, parseMap, type ScheduledRow, scheduledTask } from "./org.ts";
 import { SCHEDULED_SQL, TIMELINE_SQL, threadsSql } from "./queries.ts";
 import { checkSchema, readMigration, readSchemaInfo, type SchemaView, viewOf } from "./schema.ts";
@@ -257,6 +257,7 @@ export class T3Source {
       const nowMs = Date.now();
       const agents = buildTree(rows.map((row) => rowToAgent(row, nowMs)));
       const org = analyzeOrg(agents, this.readMap(), this.scheduled(this.open()), (scope, role, fromTitle) => this.stateDate(scope, role, fromTitle));
+      classifyWaits(agents, new Set(org.nodes.map((n) => n.threadId)));
       this.lastError = null;
       return { generatedAt: new Date().toISOString(), source: this.state(true), agents, org };
     } catch (error) {

@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import {
   agentKind,
   buildTree,
+  classifyWait,
+  classifyWaits,
   deriveStatus,
   familyOf,
   oneLine,
@@ -49,8 +51,10 @@ function row(overrides: Partial<ThreadRow> = {}): ThreadRow {
     has_active_run: 0,
     pending_request_kind: null,
     pending_request_at: null,
+    pending_request_id: null,
     waiting_card_type: null,
     waiting_card_at: null,
+    waiting_card_id: null,
     bg_subagents: 0,
     bg_tools: 0,
     bg_commands: 0,
@@ -166,7 +170,23 @@ describe("rowToAgent", () => {
       row({ activity_status: "running", has_active_run: 1, pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:06:00.000Z" }),
     );
     assert.equal(agent.column, "esperandote");
-    assert.deepEqual(agent.waitingOnUser, { kind: "pregunta", since: "2030-01-01T10:06:00.000Z" });
+    assert.deepEqual(agent.waitingOnUser, {
+      kind: "pregunta",
+      rawKind: "user_input",
+      since: "2030-01-01T10:06:00.000Z",
+      requestId: null,
+      for: "pablo",
+      reason: "",
+    });
+  });
+
+  it("guarda el id de la petición o, si solo hay tarjeta, el de la tarjeta", () => {
+    const req = rowToAgent(row({ pending_request_kind: "command", pending_request_at: "2030-01-01T10:06:00.000Z", pending_request_id: "req-1", waiting_card_type: "approval_request", waiting_card_id: "card-1" }));
+    assert.equal(req.waitingOnUser?.requestId, "req-1");
+    assert.equal(req.waitingOnUser?.kind, "aprobación de comando");
+    const card = rowToAgent(row({ waiting_card_type: "secret_request", waiting_card_at: "2030-01-01T10:07:00.000Z", waiting_card_id: "card-2" }));
+    assert.equal(card.waitingOnUser?.requestId, "card-2");
+    assert.equal(card.waitingOnUser?.since, "2030-01-01T10:07:00.000Z");
   });
 
   it("resume la última herramienta en una línea", () => {
@@ -280,5 +300,50 @@ describe("resúmenes", () => {
       text: "Pienso en algo",
     });
     assert.equal(summarizeItem({ type: "command_execution", status: "running", title: null, tool: null, input: "ls -la", text: null }).text, "ls -la");
+  });
+});
+
+describe("¿A quién espera? (classifyWait)", () => {
+  const hijo = { kind: "hijo" as const, parentId: "orq", orphan: false };
+  const raiz = { kind: "principal" as const, parentId: null, orphan: false };
+
+  it("la pregunta de un hijo la contesta su orquestador", () => {
+    assert.equal(classifyWait("user_input", hijo, false).for, "orquestador");
+    assert.equal(classifyWait("user_input_request", { ...hijo, kind: "subagente" as const }, false).for, "orquestador");
+  });
+
+  it("aprobaciones de herramientas, secretos y enlaces son siempre de Pablo, también en un hijo", () => {
+    for (const kind of ["approval", "approval_request", "command", "file_change", "secret_request", "link_request"]) {
+      assert.equal(classifyWait(kind, hijo, false).for, "pablo", kind);
+    }
+    assert.match(classifyWait("command", hijo, false).reason, /solo la puedes dar tú/);
+  });
+
+  it("lo de un thread de nivel superior, un orquestador o un hijo huérfano es de Pablo", () => {
+    assert.equal(classifyWait("user_input", raiz, false).for, "pablo");
+    assert.equal(classifyWait("user_input", { ...raiz, kind: "orquestador" as const }, false).for, "pablo");
+    assert.equal(classifyWait("user_input", hijo, true).for, "pablo", "orquestador por el mapa aunque cuelgue de otro");
+    const huerfano = classifyWait("user_input", { kind: "hijo", parentId: null, orphan: true }, false);
+    assert.equal(huerfano.for, "pablo");
+    assert.match(huerfano.reason, /padre ya no existe/);
+  });
+
+  it("un tipo desconocido avisa a Pablo por si acaso", () => {
+    assert.equal(classifyWait("algo_nuevo", hijo, false).for, "pablo");
+  });
+
+  it("classifyWaits usa padres reales y los orquestadores del mapa", () => {
+    const agents = buildTree([
+      rowToAgent(row({ thread_id: "orq", title: "Orquestador · x" })),
+      rowToAgent(row({ thread_id: "h1", parent_thread_id: "orq", relationship: "subagent", creation_source: "mcp", pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:06:00.000Z" })),
+      rowToAgent(row({ thread_id: "h2", parent_thread_id: "no-existe", relationship: "subagent", creation_source: "mcp", pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:06:00.000Z" })),
+      rowToAgent(row({ thread_id: "mapa", title: "Sin título de orquestador", pending_request_kind: "user_input", pending_request_at: "2030-01-01T10:06:00.000Z" })),
+    ]);
+    classifyWaits(agents, new Set(["orq", "mapa"]));
+    const by = new Map(agents.map((a) => [a.id, a.waitingOnUser?.for]));
+    assert.equal(by.get("h1"), "orquestador");
+    assert.equal(by.get("h2"), "pablo");
+    assert.equal(by.get("mapa"), "pablo");
+    assert.equal(agents.find((a) => a.id === "h1")?.column, "esperandote", "sigue en la columna de esperas");
   });
 });

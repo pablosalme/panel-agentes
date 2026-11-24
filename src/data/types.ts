@@ -51,8 +51,10 @@ export interface ThreadRow {
   has_active_run: number;
   pending_request_kind: string | null;
   pending_request_at: string | null;
+  pending_request_id: string | null;
   waiting_card_type: string | null;
   waiting_card_at: string | null;
+  waiting_card_id: string | null;
   bg_subagents: number;
   bg_tools: number;
   bg_commands: number;
@@ -78,6 +80,22 @@ export interface PullRequestRef {
   state: string | null;
 }
 
+/** A quién espera una petición pendiente: a Pablo o al orquestador (padre) que la puede contestar. */
+export type WaitAudience = "pablo" | "orquestador";
+
+export interface WaitInfo {
+  /** Tipo legible: «pregunta», «aprobación», «secreto»… */
+  kind: string;
+  /** Tipo tal y como lo guarda T3 (user_input, approval_request, secret_request…). */
+  rawKind: string;
+  since: string;
+  /** Id de la petición o de la tarjeta de T3 (para no notificar dos veces lo mismo). */
+  requestId: string | null;
+  for: WaitAudience;
+  /** Por qué es de Pablo o de su orquestador, en una frase. */
+  reason: string;
+}
+
 export interface Agent {
   id: string;
   title: string;
@@ -90,7 +108,8 @@ export interface Agent {
   model: string | null;
   status: T3Status;
   column: Column;
-  waitingOnUser: { kind: string; since: string } | null;
+  /** Petición pendiente (pregunta, aprobación, secreto, enlace), sea para Pablo o para su orquestador. */
+  waitingOnUser: WaitInfo | null;
   pendingChildren: number;
   statusSince: string;
   lastActivityAt: string;
@@ -220,11 +239,18 @@ export interface Org {
   scheduled: ScheduledTask[];
 }
 
+/** Ajustes del servidor que el navegador enseña (no se cambian desde el navegador). */
+export interface PanelInfo {
+  notify: { enabled: boolean; reason: string };
+}
+
 export interface Snapshot {
   generatedAt: string;
   source: SourceState;
   agents: Agent[];
   org: Org;
+  /** Lo pone el servidor al mandar el estado. */
+  panel?: PanelInfo;
 }
 
 export interface TimelineItem {

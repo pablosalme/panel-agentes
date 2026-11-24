@@ -1,5 +1,5 @@
 import { maskSecrets } from "./mask.ts";
-import type { Agent, AgentKind, Column, PullRequestRef, T3Status, ThreadRow, TimelineItem } from "./types.ts";
+import type { Agent, AgentKind, Column, PullRequestRef, T3Status, ThreadRow, TimelineItem, WaitAudience } from "./types.ts";
 
 const KNOWN_STATUSES = new Set<T3Status>([
   "idle",
@@ -267,12 +267,69 @@ function isSnoozed(until: string | null, nowMs: number): boolean {
   return Number.isFinite(ms) && ms > nowMs;
 }
 
+/** Peticiones que solo puede resolver Pablo, las haga quien las haga: herramientas, secretos y enlaces. */
+const ONLY_PABLO: Record<string, string> = {
+  approval: "aprobación de herramienta: solo la puedes dar tú",
+  approval_request: "aprobación de herramienta: solo la puedes dar tú",
+  command: "aprobación de comando: solo la puedes dar tú",
+  file_change: "aprobación de cambio: solo la puedes dar tú",
+  secret_request: "pide un secreto: solo lo puedes dar tú",
+  link_request: "pide enlazar una cuenta o un entorno: solo lo puedes hacer tú",
+};
+/** Preguntas que puede contestar el orquestador de un hijo (t3_pending_request). */
+const QUESTIONS = new Set(["user_input", "user_input_request"]);
+
+/**
+ * ¿A quién espera una petición pendiente?
+ * - A Pablo: aprobaciones de herramientas, secretos y enlaces (las haga quien las haga), y cualquier
+ *   petición de un orquestador o de un thread de nivel superior (o de un hijo cuyo padre ya no existe).
+ * - A su orquestador: las preguntas de un hijo, que su padre puede contestar sin molestar a Pablo.
+ * Un tipo desconocido se trata como de Pablo: mejor avisar de más que de menos.
+ */
+export function classifyWait(
+  rawKind: string,
+  agent: Pick<Agent, "kind" | "parentId" | "orphan">,
+  isOrchestrator: boolean,
+): { for: WaitAudience; reason: string } {
+  const only = ONLY_PABLO[rawKind];
+  if (only) return { for: "pablo", reason: only };
+  if (isOrchestrator || agent.kind === "orquestador") return { for: "pablo", reason: "es un orquestador: le contestas tú" };
+  if (!agent.parentId) return { for: "pablo", reason: agent.orphan ? "su padre ya no existe: le contestas tú" : "thread de nivel superior: le contestas tú" };
+  if (QUESTIONS.has(rawKind)) return { for: "orquestador", reason: "pregunta de un hijo: la puede contestar su orquestador" };
+  return { for: "pablo", reason: "petición de un tipo desconocido: por si acaso, te avisa a ti" };
+}
+
+/**
+ * Clasifica las esperas de todos los agentes (después de buildTree, que fija padres y huérfanos).
+ * `orchestratorIds`: threads que el mapa o el título marcan como orquestador, General o Supervisor.
+ */
+export function classifyWaits(agents: Agent[], orchestratorIds: Set<string>): Agent[] {
+  for (const a of agents) {
+    if (!a.waitingOnUser) continue;
+    const c = classifyWait(a.waitingOnUser.rawKind, a, orchestratorIds.has(a.id));
+    a.waitingOnUser.for = c.for;
+    a.waitingOnUser.reason = c.reason;
+  }
+  return agents;
+}
+
 /** Convierte una fila de la BD en un agente del panel (sin relaciones). */
 export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
   const status = deriveStatus(row);
+  const fromRequest = row.pending_request_kind !== null;
   const pendingKind = row.pending_request_kind ?? row.waiting_card_type;
-  const pendingAt = row.pending_request_at ?? row.waiting_card_at;
-  const waitingOnUser = pendingKind ? { kind: WAITING_LABEL[pendingKind] ?? pendingKind, since: pendingAt ?? row.updated_at } : null;
+  const pendingAt = fromRequest ? row.pending_request_at : row.waiting_card_at;
+  const waitingOnUser = pendingKind
+    ? {
+        kind: WAITING_LABEL[pendingKind] ?? pendingKind,
+        rawKind: pendingKind,
+        since: pendingAt ?? row.updated_at,
+        requestId: (fromRequest ? row.pending_request_id : row.waiting_card_id) ?? null,
+        // Provisional hasta classifyWaits, que conoce padres y orquestadores.
+        for: "pablo" as WaitAudience,
+        reason: "",
+      }
+    : null;
   const snoozed = isSnoozed(row.snoozed_until, nowMs);
   const column = statusToColumn(status, waitingOnUser !== null, snoozed);
   const statusSince = LIVE_STATUSES.has(status)

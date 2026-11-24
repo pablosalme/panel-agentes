@@ -30,7 +30,7 @@ Dos vistas (iconos arriba a la derecha):
   - **Una ficha por orquestador**, en el orden del mapa: ámbito (`marca/` atenuado + `web`), proyecto, modelo, tarea programada si tiene, y el resumen de sus hijos con barra de colores y texto («1 en curso · 1 hecho», como lo escriben los orquestadores) más los archivados contados aparte. Debajo, sus hijos vivos con los subagentes anidados (4 y «Ver más»). Franja verde si algo de la familia trabaja, ámbar con campana si algo te espera, atenuada con «parado 4 d» si lleva más de 48 h quieta, un icono si tiene avisos y un pin si está fijado en T3 (dato neutro: desfijar un orquestador es una decisión, no un aviso).
   - **Sin orquestador**: threads de nivel superior que no cuelgan de ninguno.
   - Los archivados no se ven, pero se cuentan en cada ficha y al pie («307 archivados ocultos · mostrar»).
-- **Contadores** grandes por estado arriba: En cola, Trabajando (incluye a quien espera a sus hijos), Esperándote (preguntas, aprobaciones, secretos o enlaces pendientes; late si hay alguno), En pausa, Hecho y Error. En escritorio y tableta, clic en uno para ver solo esa columna (se pueden sumar varios); en el kanban en móvil son las pestañas.
+- **Contadores** grandes por estado arriba: En cola, Trabajando (incluye a quien espera a sus hijos), Esperándote, En pausa, Hecho y Error. Esperándote cuenta solo lo que te espera **a ti** y late si hay algo; al lado, en pequeño, «+N» son los hijos que **esperan a su orquestador** (ver «Qué te espera»). En escritorio y tableta, clic en uno para ver solo esa columna (se pueden sumar varios); en el kanban en móvil son las pestañas.
 - **Chips de proyecto** con su color y cuántos threads tiene; clic para filtrar.
 - **Kanban por estado** con tarjetas compactas: icono de tipo (orquestador, thread, hijo o subagente; el tooltip dice de quién es hijo), título en una línea, franja del color del estado, punto que late si trabaja, campana si te espera, chip de modelo con el color del proveedor, punto de color del proyecto, hijos (verde si alguno está activo), PR y tiempo desde la última actividad. Lo demás sale en tooltips o en el detalle.
 - **Orden y familias**: en cada columna, primero lo que te espera y luego lo más reciente. Los hijos que están en la misma columna que su padre van anidados debajo y se pliegan con su contador; en Pausa, Hecho y Error salen plegados por defecto. El orden es estable: lo que entra en una columna aparece arriba y lo que ya estaba no se mueve con cada actualización. Las columnas vacías quedan como una tira estrecha. Al pasar el ratón por una tarjeta se resalta su familia.
@@ -39,6 +39,24 @@ Dos vistas (iconos arriba a la derecha):
 - **Responsive**: escritorio con columnas lado a lado; tableta con columnas que se desplazan con scroll-snap; móvil (desde 390 px) con una columna cada vez y sin scroll horizontal de página.
 - Modo claro, oscuro o automático. Con «reducir movimiento» del sistema no hay animaciones.
 - Punto de conexión junto al título (verde: en vivo; ámbar: reconectando; rojo: fuente no disponible), aviso si T3 está cerrado y banner si el esquema de T3 no cuadra (qué falta exactamente).
+
+## Qué te espera
+
+Cada petición pendiente de T3 (pregunta, aprobación, secreto o enlace) se clasifica según quién puede resolverla (`classifyWait` en `src/data/model.ts`):
+
+- **Te espera a ti**: aprobaciones de herramientas (comandos, cambios de ficheros), secretos y enlaces, las pida quien las pida; y cualquier petición de un orquestador (por título o por el mapa), de un thread de nivel superior o de un hijo cuyo padre ya no existe. Un tipo de petición desconocido también cuenta como tuyo, por si acaso.
+- **Espera a su orquestador**: las preguntas de un hijo (delegado o subagente) cuyo padre existe; las contesta el orquestador con `t3_pending_request` sin pasar por ti. Si el padre no es un orquestador, el panel dice «Espera a su padre».
+
+Las dos salen en la columna Esperándote, pero se distinguen: campana ámbar y fondo ámbar si es tuya; borde discontinuo y campana gris si es de su orquestador. En el detalle se explica el motivo («aprobación de herramienta: solo la puedes dar tú», «pregunta de un hijo: la puede contestar su orquestador»). En el mapa, la campana ámbar cuenta lo tuyo y la discontinua lo que espera al orquestador. El título de la pestaña («(2) Panel de agentes») cuenta solo lo tuyo.
+
+### Notificaciones de macOS
+
+Cuando aparece algo nuevo que te espera a ti, el servidor manda una notificación de macOS («Panel de agentes» · proyecto · «Título» te espera: pregunta).
+
+- Se mandan desde el servidor con `osascript` (`execFile` con el texto como argumentos de `on run argv`: nada se interpola en AppleScript ni en un shell). Se eligió el servidor y no la Notification API del navegador porque el panel corre como servicio de launchd: avisa aunque no tengas ninguna pestaña abierta, y al haber un solo emisor no se duplican con varias pestañas.
+- No se repiten: una vez por petición (id de la petición de T3) y, como mucho, una por thread y minuto. Más de 3 a la vez se agrupan en una. Las preguntas de hijos a su orquestador no avisan.
+- El texto pasa por el enmascarado de secretos y solo lleva título del thread, proyecto y tipo de petición (nunca el contenido de la pregunta).
+- Se desactivan con `PANEL_NOTIFY=0` (`PANEL_NOTIFY=0 npm start`, o `PANEL_NOTIFY=0 npm run service:install` para el servicio). Ajustes dice si están activadas; no hay interruptor en el navegador porque el servidor solo acepta GET y no guarda estado. Cada aviso queda en el log.
 
 ## Fuente de datos: la base de datos de T3 en solo lectura
 
@@ -84,8 +102,8 @@ No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen
 
 - Depende del esquema interno de T3 (probado con el servidor 0.1.11, migración 102). Si una actualización lo cambia, el panel dice qué tabla o columna falta y qué deja de funcionar (ver «Cambios en el esquema de T3»), pero hay que adaptar `src/data/queries.ts` y `src/data/schema.ts` para recuperarlo. Los cambios dentro de los JSON de `payload_json` no se detectan: si T3 renombra un campo, ese dato sale vacío sin aviso.
 - La lógica de estado es una réplica simplificada: no excluye los runs silenciosos de `/compact` ni el caso de bloqueo por límite de uso, así que en esos casos raros puede diferir de T3.
-- «Esperándote» incluye cualquier petición pendiente del thread, también preguntas de un hijo que el orquestador podría contestar.
 - Solo ve los agentes de este Mac (no los entornos enlazados).
+- Las notificaciones de macOS salen a nombre de «Editor de Scripts» (las manda `osascript`); si no aparecen, hay que permitirlas en Ajustes del Sistema → Notificaciones. Al reiniciar el servicio solo avisa de lo que lleva menos de 2 minutos esperando.
 - Una pestaña oculta sigue recibiendo datos, pero las animaciones solo se ven con la pestaña visible.
 - El texto de «qué está haciendo» y de la cronología se recorta (400–600 caracteres) para no mover conversaciones enteras.
 
@@ -93,6 +111,7 @@ No hace falta leer los transcripts de Claude Code: los subagentes nativos tienen
 
 ```
 src/server.ts          servidor HTTP + SSE (127.0.0.1)
+src/notify.ts          notificaciones de macOS de lo nuevo que te espera
 src/open.ts            npm run open
 src/data/source.ts     lector SQLite en solo lectura, huella de cambios, cronología
 src/data/queries.ts    SQL

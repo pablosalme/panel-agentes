@@ -66,6 +66,8 @@ describe("T3Source (BD inventada en WAL)", () => {
     assert.deepEqual(h1?.childIds, ["sub-1"]);
 
     assert.equal(byId.get("hijo-2")?.column, "esperandote");
+    assert.equal(byId.get("hijo-2")?.waitingOnUser?.for, "orquestador", "la pregunta de un hijo la contesta su orquestador");
+    assert.equal(byId.get("hijo-2")?.waitingOnUser?.requestId, "q1");
     assert.equal(byId.get("sub-1")?.kind, "subagente");
     assert.equal(byId.get("sub-1")?.column, "hecho");
     assert.equal(byId.get("roto")?.column, "error");
