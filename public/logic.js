@@ -6,6 +6,7 @@
  * @typedef {import("../src/data/types.ts").TimelineItem} TimelineItem
  * @typedef {import("../src/data/types.ts").Today} Today
  * @typedef {import("../src/data/types.ts").TodayEvent} TodayEvent
+ * @typedef {import("../src/data/types.ts").SourceState} SourceState
  */
 
 /**
@@ -105,6 +106,16 @@ export function waitOutcome(e, fmtDur) {
     default:
       return " · cerrada";
   }
+}
+
+/**
+ * Estado de la fuente que llega en un patch o un tick. El servidor solo manda el informe del
+ * esquema cuando cambia: si no viene, se conserva el anterior.
+ * @param {SourceState | null} prev @param {Omit<SourceState, "schema"> & { schema?: SourceState["schema"] }} next
+ * @returns {SourceState}
+ */
+export function mergeSource(prev, next) {
+  return "schema" in next && next.schema !== undefined ? /** @type {SourceState} */ (next) : { ...next, schema: prev?.schema ?? null };
 }
 
 /** Solo enlaces http(s): un javascript: o data: de la BD no llega a un href. @param {string} url */

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import { T3Source } from "../src/data/source.ts";
 import { Notifier } from "../src/notify.ts";
-import { Panel } from "../src/panel.ts";
+import { Panel, type SseResponse } from "../src/panel.ts";
 import { seed } from "./fixtures.ts";
 
 /**
@@ -109,7 +109,11 @@ describe("servidor HTTP (BD inventada)", () => {
     const index = await raw("/");
     assert.equal(index.status, 200);
     assert.match(String(index.headers["content-type"]), /text\/html/);
-    assert.match(String(index.headers["content-security-policy"]), /default-src 'self'/);
+    const csp = String(index.headers["content-security-policy"]);
+    assert.match(csp, /default-src 'self'/);
+    assert.ok(!csp.includes("unsafe-inline"), "sin 'unsafe-inline'");
+    assert.ok(!csp.includes("data:"), "sin data:");
+    assert.equal(index.headers["cross-origin-resource-policy"], "same-origin");
     assert.equal(index.headers["x-content-type-options"], "nosniff");
     const js = await raw("/app.js");
     assert.equal(js.status, 200);
@@ -195,6 +199,66 @@ describe("servidor HTTP (BD inventada)", () => {
       a.close();
       b.close();
     }
+  });
+
+  it("SSE: un cliente lento no acumula cambios; al drenar recibe un snapshot y si no drena se cierra", () => {
+    const writes: string[] = [];
+    let full = false;
+    let drain: (() => void) | null = null;
+    let destroyed = false;
+    const fake = {
+      write: (text: string) => {
+        writes.push(text);
+        return !full;
+      },
+      once: (event: string, cb: () => void) => {
+        if (event === "drain") drain = cb;
+        return fake;
+      },
+      on: () => fake,
+      end: () => fake,
+      destroy: () => {
+        destroyed = true;
+        return fake;
+      },
+    } as unknown as SseResponse;
+    panel.addClient(fake, false);
+    assert.match(writes[1], /^event: snapshot/);
+    full = true;
+    panel.rebuild(); // este write devuelve false: el cliente queda atascado
+    const stalledAt = writes.length;
+    panel.rebuild();
+    panel.rebuild();
+    assert.equal(writes.length, stalledAt, "atascado: no se le manda nada más");
+    full = false;
+    (drain as unknown as () => void)();
+    assert.match(writes[writes.length - 1], /^event: snapshot/, "al drenar, un snapshot completo");
+    panel.rebuild();
+    assert.match(writes[writes.length - 1], /^event: (tick|patch)/, "y sigue recibiendo");
+    // Un cliente que no drena se cierra (con slowClientMs 0, en el siguiente envío).
+    const slow = new Panel({
+      source: panel.source,
+      publicDir: fileURLToPath(new URL("../public/", import.meta.url)),
+      notifier: new Notifier(null),
+      notifyConfig: { enabled: false, reason: "" },
+      log: () => {},
+      slowClientMs: 0,
+    });
+    full = true;
+    slow.addClient(fake, false);
+    slow.rebuild();
+    assert.equal(destroyed, true);
+    assert.equal(slow.clientCount, 0);
+  });
+
+  it("SSE: el informe del esquema solo viaja cuando cambia", () => {
+    const writes: string[] = [];
+    const fake = { write: (t: string) => writes.push(t) > 0, once: () => fake, on: () => fake, end: () => fake, destroy: () => fake } as unknown as SseResponse;
+    panel.addClient(fake, false);
+    assert.match(writes[1], /"schema":\{/, "el snapshot inicial lo lleva");
+    panel.rebuild();
+    const last = JSON.parse(writes[writes.length - 1].split("data: ")[1]) as { source: Record<string, unknown> };
+    assert.equal("schema" in last.source, false, "sin cambios, el tick no lo repite");
   });
 
   it("un fallo al recalcular se registra y no se propaga", () => {

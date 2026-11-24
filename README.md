@@ -101,6 +101,7 @@ Se evaluaron dos opciones:
    - Es lo que el propio servidor de T3 usa para responder a `t3_thread_list`: las tablas `orchestration_v2_projection_*` ya tienen threads, runs, ítems, peticiones pendientes y subagentes, con un esquema versionado por migraciones.
    - No necesita credenciales ni tocar el servidor de T3.
    - Los archivados (316 de 336 threads el 2026-11-24) se leen aparte y se guardan en memoria: se releen solo si cambia su huella (cuántos hay, su última actualización y su último archivado) o cada minuto. Medido con la BD real: el recálculo pasó de 27 ms a 8 ms (58 ms la vez por minuto que se releen), y el estado que recibe el navegador sin «Ver archivados», de 543 KB a 57 KB.
+   - SSE con contrapresión: si un navegador no lee a tiempo (`write()` devuelve false), no se le acumulan cambios; al drenar recibe un estado completo y, si en 30 s no drena, se le cierra la conexión (EventSource se reconecta solo). El informe del esquema solo viaja cuando cambia.
    - Los cambios se detectan sin abrir la BD: `stat` (inodo, tamaño y fecha) de `statev2.sqlite` y de su `-wal`, del mapa y de `server-runtime.json`, más si el proceso de T3 sigue vivo, cada 500 ms. Con cambios se recalcula y se envía al navegador por SSE solo lo que cambió. Cada 5 s se recalcula igualmente (con T3 cerrado, sin abrir la BD).
 
 El estado de cada thread replica la lógica del servidor de T3 (`threadStatus` y `derivePendingBackgroundWork` de su bundle): run activo, último run «presentado» y trabajo en segundo plano que lo mantiene en `waiting`. Verificado el 2026-11-23: los 51 threads no archivados dieron el mismo estado que `t3_thread_list` uno a uno. Los subagentes nativos (sin runs) toman el estado del ítem `subagent` de su padre.
@@ -144,7 +145,7 @@ T3 guarda en la BD local solo el **enlace** a cada entorno remoto (tabla `peer_e
 ## Seguridad y privacidad
 
 - Servidor solo en `127.0.0.1`; rechaza cabeceras `Host` ajenas (421, protección contra DNS rebinding) y cualquier método que no sea GET/HEAD (405). Una ruta mal formada (`/%`, `//`) recibe un 400 y el proceso sigue; un fallo al recalcular se registra en el log y se reintenta.
-- Sin CDNs ni recursos externos: CSP `default-src 'self'`. No envía nada fuera.
+- Sin CDNs ni recursos externos: CSP `default-src 'self'`, sin `'unsafe-inline'` en estilos ni `data:` en imágenes (los estilos dinámicos van por CSSOM, que la CSP permite; comprobado en Chrome sin interfaz sin errores de CSP), y `Cross-Origin-Resource-Policy: same-origin`. No envía nada fuera.
 - Todo el texto se pinta con `textContent` (sin HTML del servidor).
 - Antes de salir del servidor (al navegador, a `/api/*` o a una notificación), títulos, proyectos, actividad, cronología, errores, pistas de bucle, tipos de petición, PRs, ámbitos del mapa, entornos y el informe del esquema pasan por un enmascarado de secretos (`src/data/mask.ts`):
   - claves con prefijo (`sk-…`, `ghp_…`, `github_pat_…`, `glpat-…`, `xai-…`, `hf_…`, `npm_…`, AWS, Google, Slack, Stripe, Resend), JWT y claves PEM;

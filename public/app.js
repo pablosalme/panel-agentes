@@ -15,7 +15,7 @@
  * @typedef {import("../src/data/types.ts").TodayEvent} TodayEvent
  */
 
-import { loadTimelineInto, newTimelineState, safeHref, todayCounts, todayKind, waitOutcome } from "./logic.js";
+import { loadTimelineInto, mergeSource, newTimelineState, safeHref, todayCounts, todayKind, waitOutcome } from "./logic.js";
 
 // ---------- constantes ----------
 
@@ -1828,7 +1828,7 @@ function connect() {
     for (const id of patch.removes) store.agents.delete(id);
     if (patch.org) store.org = patch.org;
     if (patch.archivedTotal !== undefined) store.archivedTotal = patch.archivedTotal;
-    store.source = patch.source;
+    store.source = mergeSource(store.source, patch.source);
     store.generatedAt = patch.generatedAt;
     if (patch.upserts.length || patch.removes.length) store.lastChangeAt = Date.now();
     store.lastCheckAt = Date.now();
@@ -1838,7 +1838,7 @@ function connect() {
   });
   es.addEventListener("tick", (ev) => {
     const tick = /** @type {{ generatedAt: string, source: SourceState }} */ (JSON.parse(/** @type {MessageEvent} */ (ev).data));
-    store.source = tick.source;
+    store.source = mergeSource(store.source, tick.source);
     store.lastCheckAt = Date.now();
     renderStatus();
   });

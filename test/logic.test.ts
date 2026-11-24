@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { loadTimelineInto, newTimelineState, safeHref, todayCounts, waitOutcome } from "../public/logic.js";
-import type { TimelineItem, TodayEvent } from "../src/data/types.ts";
+import { loadTimelineInto, mergeSource, newTimelineState, safeHref, todayCounts, waitOutcome } from "../public/logic.js";
+import type { SourceState, TimelineItem, TodayEvent } from "../src/data/types.ts";
 
 const item = (id: string, ordinal: number): TimelineItem => ({ id, ordinal, type: "x", status: "completed", icon: "dot", label: id, summary: "", startedAt: null, updatedAt: "2030-01-01T00:00:00.000Z" });
 
@@ -80,6 +80,18 @@ describe("«Hoy» (logic.js)", () => {
     assert.equal(waitOutcome(ev({ waitState: "cancelled", resolvedAt: null }), fmt), " · cancelada");
     assert.equal(waitOutcome(ev({ waitState: "expired", resolvedAt: null }), fmt), " · caducó");
     assert.equal(waitOutcome(ev({ waitState: "closed", resolvedAt: null }), fmt), " · cerrada");
+  });
+});
+
+describe("estado de la fuente (logic.js)", () => {
+  it("si el tick no trae el informe del esquema, se conserva el anterior", () => {
+    const src = (extra: Record<string, unknown>) => ({ ok: true, error: null, dbPath: "/x", t3Running: true, environmentId: null, checkedAt: "", ...extra }) as unknown as SourceState;
+    const prev = src({ schema: { summary: "conforme" } });
+    const { schema: _s, ...lite } = src({ ok: false });
+    assert.deepEqual(mergeSource(prev, lite).schema, { summary: "conforme" });
+    assert.equal(mergeSource(prev, lite).ok, false);
+    assert.deepEqual(mergeSource(prev, src({ schema: { summary: "distinto" } })).schema, { summary: "distinto" });
+    assert.equal(mergeSource(null, lite).schema, null);
   });
 });
 

@@ -20,11 +20,23 @@ const TODAY_TTL_MS = 3000;
 /** Máximo de ids por petición a /api/agents. */
 const MAX_IDS = 200;
 
+/** Lo mínimo de un ServerResponse que usa el SSE (para poder probarlo con uno falso). */
+export type SseResponse = Pick<ServerResponse, "write" | "once" | "on" | "end" | "destroy">;
+
 /** Un navegador conectado por SSE. `archived`: pidió los archivados («Ver archivados»). */
 interface Client {
-  res: ServerResponse;
+  res: SseResponse;
   archived: boolean;
+  /** write() devolvió false: no se le manda nada más hasta que drene (entonces, un snapshot). */
+  stalledAt: number | null;
 }
+
+
+/** Un cliente que no drena en este tiempo se cierra (EventSource se reconecta solo). */
+export const SLOW_CLIENT_MS = 30_000;
+
+/** Lo que identifica el informe del esquema, sin su fecha de comprobación (cambia cada minuto). */
+const schemaKey = (s: Snapshot["source"]["schema"]) => (s ? JSON.stringify([s.ok, s.compatible, s.summary, s.missing, s.degraded, s.found]) : "");
 
 /** Parámetro entero opcional entre `min` y `max`; null si viene y no lo es. */
 function intParam(url: URL, name: string, fallback: number, min: number, max: number): number | null {
@@ -47,8 +59,11 @@ const MIME: Record<string, string> = {
 };
 
 export const SECURITY_HEADERS: Record<string, string> = {
+  // Sin 'unsafe-inline' ni data:: los estilos dinámicos van por CSSOM (el.style.setProperty), que
+  // la CSP permite, y no hay imágenes en data:.
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  "Cross-Origin-Resource-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "Cache-Control": "no-store",
@@ -63,6 +78,8 @@ export interface PanelOptions {
   notifier: Notifier;
   notifyConfig: PanelInfo["notify"];
   log: LogFn;
+  /** Tras cuánto se cierra un cliente SSE que no drena (ms). */
+  slowClientMs?: number;
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -79,7 +96,8 @@ export class Panel {
   private orgJson: string;
   private lastFingerprint = "";
   private lastBuild = Date.now();
-  private readonly clients = new Map<ServerResponse, Client>();
+  private readonly clients = new Map<SseResponse, Client>();
+  private readonly slowClientMs: number;
   private readonly publicDir: string;
   private readonly notifier: Notifier;
   private readonly panelInfo: PanelInfo;
@@ -94,6 +112,7 @@ export class Panel {
     this.notifier = opts.notifier;
     this.panelInfo = { notify: opts.notifyConfig, escalateMin: opts.source.escalateMin };
     this.log = opts.log;
+    this.slowClientMs = opts.slowClientMs ?? SLOW_CLIENT_MS;
     this.current = this.source.snapshot();
     this.serialized = new Map(this.current.agents.map((a) => [a.id, JSON.stringify(a)]));
     this.visible = visibleIds(this.current.agents);
@@ -157,12 +176,39 @@ export class Panel {
     this.log(!report.compatible ? "error" : report.missing.length ? "warn" : "info", report.summary);
   }
 
-  private send(res: ServerResponse, event: string, data: unknown): void {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  /**
+   * Da de alta un cliente SSE y le manda el estado inicial. Contrapresión: si un write() devuelve
+   * false, no se le acumula nada (se descartan los cambios intermedios) y al drenar se le manda
+   * un snapshot completo; si no drena en `slowClientMs`, se cierra.
+   */
+  addClient(res: SseResponse, archived: boolean): void {
+    const client: Client = { res, archived, stalledAt: null };
+    this.clients.set(res, client);
+    res.on("error", () => this.clients.delete(res));
+    res.on("close", () => this.clients.delete(res));
+    this.write(client, "retry: 2000\n\n");
+    this.write(client, `event: snapshot\ndata: ${JSON.stringify(this.snapshotFor(archived))}\n\n`);
+  }
+
+  private write(client: Client, text: string): void {
+    if (client.stalledAt !== null) {
+      if (Date.now() - client.stalledAt >= this.slowClientMs) {
+        this.clients.delete(client.res);
+        client.res.destroy();
+      }
+      return;
+    }
+    if (client.res.write(text)) return;
+    client.stalledAt = Date.now();
+    client.res.once("drain", () => {
+      if (!this.clients.has(client.res)) return;
+      client.stalledAt = null;
+      this.write(client, `event: snapshot\ndata: ${JSON.stringify(this.snapshotFor(client.archived))}\n\n`);
+    });
   }
 
   private heartbeat(): void {
-    for (const res of this.clients.keys()) res.write(": latido\n\n");
+    for (const client of this.clients.values()) this.write(client, ": latido\n\n");
   }
 
   /** El estado tal y como lo recibe un navegador: sin archivados salvo que los pida. */
@@ -194,11 +240,9 @@ export class Panel {
     const orgChanged = nextOrgJson !== this.orgJson;
     this.orgJson = nextOrgJson;
     const prev = this.current;
+    const schemaChanged = schemaKey(next.source.schema) !== schemaKey(prev.source.schema);
     const sourceChanged =
-      next.source.ok !== prev.source.ok ||
-      next.source.error !== prev.source.error ||
-      next.source.t3Running !== prev.source.t3Running ||
-      next.source.schema?.summary !== prev.source.schema?.summary;
+      next.source.ok !== prev.source.ok || next.source.error !== prev.source.error || next.source.t3Running !== prev.source.t3Running || schemaChanged;
     const archivedChanged = next.source.ok && next.archivedTotal !== prev.archivedTotal;
     if (next.source.ok) {
       this.serialized = nextSerialized;
@@ -210,9 +254,12 @@ export class Panel {
     this.logSchema();
     this.notifyWaits();
     const current = this.current;
+    // El informe del esquema solo viaja cuando cambia (el navegador conserva el último).
+    const { schema: _schema, ...sourceLite } = current.source;
+    const source = schemaChanged ? current.source : sourceLite;
     const common = {
       generatedAt: current.generatedAt,
-      source: current.source,
+      source,
       ...(orgChanged ? { org: current.org } : {}),
       ...(archivedChanged ? { archivedTotal: current.archivedTotal } : {}),
     };
@@ -221,7 +268,7 @@ export class Panel {
       base: { upserts: baseUpserts, removes: baseRemoves },
     };
     const text = new Map<string, string>();
-    for (const [res, client] of this.clients) {
+    for (const client of this.clients.values()) {
       const which = client.archived ? "full" : "base";
       const v = variants[which];
       let payload = text.get(which);
@@ -229,10 +276,10 @@ export class Panel {
         payload =
           v.upserts.length || v.removes.length || sourceChanged || orgChanged || archivedChanged
             ? `event: patch\ndata: ${JSON.stringify({ ...common, ...v })}\n\n`
-            : `event: tick\ndata: ${JSON.stringify({ generatedAt: next.generatedAt, source: current.source })}\n\n`;
+            : `event: tick\ndata: ${JSON.stringify({ generatedAt: next.generatedAt, source })}\n\n`;
         text.set(which, payload);
       }
-      res.write(payload);
+      this.write(client, payload);
     }
   }
 
@@ -342,11 +389,7 @@ export class Panel {
         res.end();
         return;
       }
-      res.on("error", () => this.clients.delete(res));
-      res.write("retry: 2000\n\n");
-      const archived = wantsArchived(url);
-      this.send(res, "snapshot", this.snapshotFor(archived));
-      this.clients.set(res, { res, archived });
+      this.addClient(res, wantsArchived(url));
       req.on("close", () => this.clients.delete(res));
       return;
     }
