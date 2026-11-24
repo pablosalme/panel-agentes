@@ -26,6 +26,15 @@ interface Client {
   archived: boolean;
 }
 
+/** Parámetro entero opcional entre `min` y `max`; null si viene y no lo es. */
+function intParam(url: URL, name: string, fallback: number, min: number, max: number): number | null {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === "") return fallback;
+  if (!/^\d{1,16}$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+
 /** ¿Pide los archivados? `?archived=1` */
 const wantsArchived = (url: URL) => url.searchParams.get("archived") === "1";
 
@@ -360,15 +369,20 @@ export class Panel {
     }
 
     if (url.pathname === "/api/timeline") {
+      // Los parámetros se validan antes de tocar la BD: un error aquí es un 400 y nada más.
       const id = url.searchParams.get("thread") ?? "";
-      const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
-      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 40), 1), 200);
-      if (!id) {
+      const limit = intParam(url, "limit", 40, 1, 200);
+      const before = intParam(url, "before", Number.MAX_SAFE_INTEGER, 0, Number.MAX_SAFE_INTEGER);
+      if (!id || id.length > 300) {
         this.json(res, 400, { error: "falta thread" });
         return;
       }
+      if (limit === null || before === null) {
+        this.json(res, 400, { error: "limit (1-200) y before tienen que ser enteros" });
+        return;
+      }
       try {
-        const items = this.source.timeline(id, Number.isFinite(before) ? before : Number.MAX_SAFE_INTEGER, limit);
+        const items = this.source.timeline(id, before, limit);
         this.json(res, 200, { thread: id, items, hasMore: items.length === limit });
       } catch (error) {
         this.json(res, 503, { error: errorText(error) });

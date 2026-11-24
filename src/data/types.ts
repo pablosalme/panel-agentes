@@ -180,6 +180,8 @@ export interface Agent {
   pendingChildren: number;
   statusSince: string;
   lastActivityAt: string;
+  /** Última actividad suya o de sus descendientes vivos (para no dar por atascado a un padre que espera a un subagente). */
+  liveActivityAt: string;
   now: { icon: string; text: string; status: string | null } | null;
   parentId: string | null;
   rootId: string | null;

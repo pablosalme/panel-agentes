@@ -21,7 +21,7 @@ import { type EnvironmentRow, linkedEnvironment } from "./environments.ts";
 import {
   ARCHIVED_KEY_SQL,
   ENVIRONMENTS_SQL,
-  LOOP_SQL,
+  loopSql,
   runMetricsSql,
   SCHEDULED_SQL,
   TIMELINE_SQL,
@@ -325,7 +325,7 @@ export class T3Source {
       timeline: view.has("actividad") ? TIMELINE_SQL : null,
       runMetrics: ok && view.has("estado") ? runMetricsSql("live") : null,
       tokens: ok && view.has("tokens") ? tokensSql("live") : null,
-      loop: ok && view.has("actividad") ? LOOP_SQL : null,
+      loop: ok && view.has("actividad") ? loopSql(view.has("estado")) : null,
       scheduled: ok && view.has("tareas") ? SCHEDULED_SQL : null,
       environments: ok && view.has("entornos") ? ENVIRONMENTS_SQL : null,
       todayStarts: TODAY_STARTS_SQL,

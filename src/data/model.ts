@@ -418,6 +418,7 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     : live
       ? (row.activity_started_at ?? row.presented_started_at ?? row.presented_requested_at ?? row.updated_at)
       : (row.presented_completed_at ?? row.updated_at);
+  const lastActivityAt = latestIso(row.last_item_updated_at, row.updated_at, viaItem ? row.subagent_updated_at : null);
   let now: Agent["now"] = null;
   if (row.last_item_type) {
     const s = summarizeItem({
@@ -453,7 +454,9 @@ export function rowToAgent(row: ThreadRow, nowMs = Date.now()): Agent {
     waitingOnUser,
     pendingChildren: pendingChildrenCount(row),
     statusSince: waitingOnUser ? waitingOnUser.since : statusSince,
-    lastActivityAt: latestIso(row.last_item_updated_at, row.updated_at, viaItem ? row.subagent_updated_at : null),
+    lastActivityAt,
+    // Lo completa buildTree con la actividad de sus descendientes vivos.
+    liveActivityAt: lastActivityAt,
     now,
     parentId: row.parent_thread_id,
     rootId: row.root_thread_id,
@@ -522,6 +525,26 @@ export function buildTree(agents: Agent[]): Agent[] {
   for (const agent of agents) {
     agent.childIds.sort((a, b) => (byId.get(a)?.createdAt ?? "").localeCompare(byId.get(b)?.createdAt ?? ""));
   }
+  // Actividad de la familia viva: la suya o la más reciente de sus descendientes en marcha.
+  const memo = new Map<string, string>();
+  const live = (a: Agent) => LIVE_STATUSES.has(a.status) || a.waitingOnUser !== null;
+  const visit = (a: Agent, depth: number): string => {
+    const known = memo.get(a.id);
+    if (known !== undefined) return known;
+    memo.set(a.id, a.lastActivityAt); // por si hay ciclos
+    let best = a.lastActivityAt;
+    if (depth < 64) {
+      for (const id of a.childIds) {
+        const k = byId.get(id);
+        if (!k || !live(k)) continue;
+        const v = visit(k, depth + 1);
+        if (v > best) best = v;
+      }
+    }
+    memo.set(a.id, best);
+    return best;
+  };
+  for (const agent of agents) agent.liveActivityAt = visit(agent, 0);
   return agents;
 }
 

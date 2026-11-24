@@ -421,10 +421,10 @@ function waitLabel(a) {
 
 const WORKING = new Set(["preparing", "starting", "running"]);
 
-/** Milisegundos sin actividad nueva si está atascado; 0 si no. @param {Agent} a */
+/** Milisegundos sin actividad nueva (suya o de sus hijos vivos) si está atascado; 0 si no. @param {Agent} a */
 function stuckFor(a) {
   if (!WORKING.has(a.status) || a.waitingOnUser) return 0;
-  const idle = Date.now() - Date.parse(a.lastActivityAt);
+  const idle = Date.now() - Date.parse(a.liveActivityAt ?? a.lastActivityAt);
   return Number.isFinite(idle) && idle >= prefs.stuckMin * 60000 ? idle : 0;
 }
 

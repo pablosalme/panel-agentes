@@ -4,6 +4,7 @@ import {
   addTokens,
   buildToday,
   busyMs,
+  callSignature,
   detectLoop,
   durationMs,
   emptyTokens,
@@ -104,6 +105,19 @@ describe("atascos", () => {
     assert.equal(stuckMs({ ...base, status: "completed" }, NOW, 15), null);
     assert.equal(stuckMs({ ...base, waitingOnUser: { kind: "pregunta", rawKind: "user_input", since: iso(NOW), requestId: null, for: "pablo", reason: "" } }, NOW, 15), null);
   });
+
+  it("un padre con un subagente vivo en primer plano no está atascado", () => {
+    const agents = buildTree([
+      agent("padre", { activity_status: "running", has_active_run: 1, last_item_updated_at: iso(NOW - 30 * MIN), updated_at: iso(NOW - 30 * MIN) }),
+      agent("sub", { parent_thread_id: "padre", relationship: "subagent", creation_source: "provider", subagent_status: "running", subagent_started_at: iso(NOW - 25 * MIN), subagent_updated_at: iso(NOW - 2 * MIN), updated_at: iso(NOW - 25 * MIN) }),
+      agent("solo", { activity_status: "running", has_active_run: 1, last_item_updated_at: iso(NOW - 30 * MIN), updated_at: iso(NOW - 30 * MIN) }),
+      agent("hecho", { parent_thread_id: "solo", relationship: "subagent", creation_source: "mcp", presented_status: "completed", last_item_updated_at: iso(NOW - MIN) }),
+    ]);
+    const by = new Map(agents.map((a) => [a.id, a]));
+    assert.equal(by.get("padre")?.liveActivityAt, iso(NOW - 2 * MIN));
+    assert.equal(stuckMs(by.get("padre") as Agent, NOW, 15), null, "su subagente sigue haciendo cosas");
+    assert.equal(stuckMs(by.get("solo") as Agent, NOW, 15), 30 * MIN, "un hijo ya terminado no cuenta");
+  });
 });
 
 describe("bucles", () => {
@@ -118,6 +132,19 @@ describe("bucles", () => {
   it("7 veces no; y solo cuentan las 20 últimas", () => {
     assert.equal(detectLoop([...Array(7).fill(call("x")), call("y")]), null);
     assert.equal(detectLoop([...Array(20).fill(0).map((_, i) => call(`z${i}`)), ...Array(10).fill(call("x"))]), null);
+  });
+
+  it("ediciones: se firman con el fichero y el diff, no con el título", () => {
+    const edit = (file: string, diff: string, title: string | null = null): ToolCallRow => ({ type: "file_change", tool: null, sig: title, file_name: file, diff_len: diff.length, diff_head: diff, diff_tail: diff });
+    // Grok titula todas «Changed files»: antes eran 10 llamadas «iguales».
+    const grok = Array(10).fill(0).map((_, i) => edit(`src/f${i}.ts`, `+linea ${i}`, "Changed files"));
+    assert.equal(detectLoop(grok), null);
+    assert.notEqual(callSignature(grok[0]), callSignature(grok[1]));
+    // La misma edición sin título, 9 veces: antes no contaba (sin título no había firma).
+    const same = Array(9).fill(edit("src/app.ts", "-a\n+b"));
+    assert.deepEqual(detectLoop(same), { count: 9, window: 9, label: "Edita fichero «src/app.ts»" });
+    // Mismo fichero, diffs distintos: no es un bucle.
+    assert.equal(detectLoop(Array(9).fill(0).map((_, i) => edit("src/app.ts", `+${i}`))), null);
   });
 
   it("las llamadas sin argumentos no cuentan y el texto se enmascara", () => {

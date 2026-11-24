@@ -223,6 +223,20 @@ describe("T3Source (BD inventada en WAL)", () => {
     }
   });
 
+  it("bucles: solo cuenta el run activo", () => {
+    writer.prepare("INSERT INTO orchestration_v2_projection_runs VALUES ('r-h1-0', 'hijo-1', 0, 'x', NULL, 'completed', ?, ?, ?)").run(T0, T0, JSON.stringify({ startedAt: T0 }));
+    const item = writer.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, 'hijo-1', 'r-h1-0', NULL, NULL, NULL, NULL, ?, 'command_execution', 'completed', ?, ?)");
+    for (let i = 0; i < 9; i++) item.run(`viejo-${i}`, -20 + i, T0, JSON.stringify({ input: "npm test" }));
+    try {
+      const source = new T3Source(dir, agentesDir);
+      const h1 = source.snapshot().agents.find((a) => a.id === "hijo-1");
+      assert.equal(h1?.status, "running");
+      assert.equal(h1?.metrics.loop, null, "9 iguales, pero de un run anterior");
+    } finally {
+      writer.exec("DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id LIKE 'viejo-%'; DELETE FROM orchestration_v2_projection_runs WHERE run_id = 'r-h1-0'");
+    }
+  });
+
   it("con varias peticiones pendientes elige la más restrictiva aunque sea más vieja", () => {
     const req = writer.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, 'hijo-1', 'n', NULL, ?, 'pending', ?, NULL, '{}')");
     req.run("q-aprob", "command", "2030-05-01T09:00:30.000Z");

@@ -124,23 +124,51 @@ export function busyMs(m: Pick<AgentMetrics, "busyDoneMs">, status: T3Status, ac
 const WORKING = new Set<T3Status>(["preparing", "starting", "running"]);
 
 /**
- * ¿Atascado? En marcha, sin peticiones pendientes, y sin actividad nueva desde hace `minutes`.
+ * ¿Atascado? En marcha, sin peticiones pendientes, y sin actividad nueva (suya o de sus hijos
+ * vivos: un padre con un subagente en primer plano no está atascado) desde hace `minutes`.
  * Devuelve cuánto lleva quieto (ms) o null. Un comando largo (tests, una compilación) también
  * cuenta: el aviso dice qué estaba haciendo para que se vea si es normal.
  */
-export function stuckMs(a: Pick<Agent, "status" | "waitingOnUser" | "lastActivityAt">, nowMs: number, minutes: number): number | null {
+export function stuckMs(a: Pick<Agent, "status" | "waitingOnUser" | "lastActivityAt"> & { liveActivityAt?: string }, nowMs: number, minutes: number): number | null {
   if (!WORKING.has(a.status) || a.waitingOnUser) return null;
-  const idle = nowMs - ms(a.lastActivityAt);
+  const idle = nowMs - ms(a.liveActivityAt ?? a.lastActivityAt);
   return Number.isFinite(idle) && idle >= minutes * 60_000 ? idle : null;
 }
 
 // ---------- bucles ----------
 
-/** Últimas llamadas a herramientas de un thread (queries.ts: LOOP_SQL), de la más nueva a la más vieja. */
+/** Últimas llamadas a herramientas de un thread (queries.ts: loopSql), de la más nueva a la más vieja. */
 export interface ToolCallRow {
   type: string;
   tool: string | null;
   sig: string | null;
+  /** Ediciones: fichero y diff (longitud, cabeza y cola). */
+  file_name?: string | null;
+  diff_len?: number | null;
+  diff_head?: string | null;
+  diff_tail?: string | null;
+}
+
+/** FNV-1a de 32 bits: basta para comparar diffs (no es criptográfico). */
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+/**
+ * Firma de una llamada: herramienta + argumentos. Una edición se firma con su fichero y su diff
+ * (dos ediciones distintas del mismo fichero no son la misma llamada; dos títulos «Changed files»,
+ * tampoco). Sin nada que comparar, null.
+ */
+export function callSignature(call: ToolCallRow): string | null {
+  if (call.type === "file_change" && call.file_name) {
+    return `${call.file_name}#${fnv1a(`${call.diff_len ?? 0}|${call.diff_head ?? ""}|${call.diff_tail ?? ""}`)}`;
+  }
+  return call.sig;
 }
 
 const LOOP_LABELS: Record<string, string> = {
@@ -163,8 +191,9 @@ export function detectLoop(calls: ToolCallRow[], window = LOOP_WINDOW, threshold
   const recent = calls.slice(0, window);
   const counts = new Map<string, { n: number; call: ToolCallRow }>();
   for (const call of recent) {
-    if (!call.sig) continue;
-    const key = `${call.type}|${call.tool ?? ""}|${call.sig}`;
+    const sig = callSignature(call);
+    if (!sig) continue;
+    const key = `${call.type}|${call.tool ?? ""}|${sig}`;
     const entry = counts.get(key) ?? { n: 0, call };
     entry.n += 1;
     counts.set(key, entry);
@@ -173,7 +202,7 @@ export function detectLoop(calls: ToolCallRow[], window = LOOP_WINDOW, threshold
   for (const entry of counts.values()) if (!best || entry.n > best.n) best = entry;
   if (!best || best.n < threshold) return null;
   const name = shortToolName(best.call.tool) || LOOP_LABELS[best.call.type] || best.call.type;
-  const arg = oneLine(maskSecrets(argumentOf(best.call.sig)), 70);
+  const arg = oneLine(maskSecrets(best.call.type === "file_change" && best.call.file_name ? best.call.file_name : argumentOf(best.call.sig)), 70);
   return { count: best.n, window: recent.length, label: maskSecrets(`${name}${arg ? ` «${arg}»` : ""}`) };
 }
 

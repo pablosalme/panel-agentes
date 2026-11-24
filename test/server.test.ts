@@ -145,6 +145,12 @@ describe("servidor HTTP (BD inventada)", () => {
 
   it("parámetros de la API", async () => {
     assert.equal((await raw("/api/timeline")).status, 400, "falta thread");
+    for (const bad of ["limit=abc", "limit=1.5", "limit=0", "limit=500", "before=-1", "before=1e3", "before=abc"]) {
+      const r = await raw(`/api/timeline?thread=hijo-1&${bad}`);
+      assert.equal(r.status, 400, bad);
+    }
+    assert.equal(panel.current.source.ok, true, "un error de parámetros no toca la fuente");
+    assert.equal(panel.source.isOpen, false);
     const tl = await raw("/api/timeline?thread=hijo-1&limit=1");
     assert.equal(tl.status, 200);
     const body = JSON.parse(tl.body) as { items: unknown[]; hasMore: boolean };

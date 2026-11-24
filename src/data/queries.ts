@@ -380,20 +380,36 @@ FROM ${T.providerTurns}
 WHERE started_at >= ?
 `;
 
-/** Últimas 20 llamadas a herramientas de un thread, con su firma (herramienta + argumentos). */
-export const LOOP_SQL = `
+/**
+ * Últimas 20 llamadas a herramientas del run activo de un thread (o de todo el thread si no tiene
+ * runs, como los subagentes nativos), con su firma: herramienta + argumentos. Las ediciones se
+ * firman con el fichero y el diff (cabeza, cola y longitud; el hash se hace en metrics.ts): Grok
+ * titula todas «Changed files» y la mayoría no tienen título.
+ */
+export function loopSql(withRuns: boolean): string {
+  const window = withRuns
+    ? `AND (run_id = (SELECT r.run_id FROM ${T.runs} r WHERE r.thread_id = ?1 AND r.status IN ${ACTIVE_RUN} ORDER BY r.ordinal DESC LIMIT 1)
+       OR NOT EXISTS (SELECT 1 FROM ${T.runs} r WHERE r.thread_id = ?1))`
+    : "";
+  return `
 SELECT
   type,
   json_extract(payload_json, '$.toolName') AS tool,
   substr(COALESCE(CAST(json_extract(payload_json, '$.input') AS TEXT),
                   json_extract(payload_json, '$.title'),
                   json_extract(payload_json, '$.pattern'),
-                  CAST(json_extract(payload_json, '$.patterns') AS TEXT)), 1, 300) AS sig
+                  CAST(json_extract(payload_json, '$.patterns') AS TEXT)), 1, ${300 + MASK_MARGIN}) AS sig,
+  json_extract(payload_json, '$.fileName') AS file_name,
+  length(json_extract(payload_json, '$.diffStr')) AS diff_len,
+  substr(json_extract(payload_json, '$.diffStr'), 1, 4000) AS diff_head,
+  substr(json_extract(payload_json, '$.diffStr'), -4000) AS diff_tail
 FROM ${T.items}
-WHERE thread_id = ? AND type IN ('dynamic_tool','command_execution','file_search','web_search','file_change')
+WHERE thread_id = ?1 AND type IN ('dynamic_tool','command_execution','file_search','web_search','file_change')
+  ${window}
 ORDER BY ordinal DESC
 LIMIT 20
 `;
+}
 
 // ---------- hoy ----------
 
