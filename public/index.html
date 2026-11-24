@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Panel de agentes</title>
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" id="favicon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <a class="skip" href="#main">Saltar al contenido</a>
   <svg class="sprite" aria-hidden="true">
     <symbol id="i-orquestador" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="3.5" r="2"/><circle cx="20" cy="17" r="2"/><circle cx="4" cy="17" r="2"/><path d="M12 5.5v3.3M18.3 16l-3.6-2.2M5.7 16l3.6-2.2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
     <symbol id="i-principal" viewBox="0 0 24 24"><path d="M4 5h16v10H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
@@ -64,14 +65,15 @@
         <h1>Agentes</h1>
         <span class="conn" id="conn" data-state="connecting" role="status" aria-live="polite" title="Conectando…"><span class="sr" id="conn-text">Conectando…</span></span>
       </div>
-      <label class="search" title="Buscar (/)">
+      <span class="conn-label" id="conn-label" hidden></span>
+      <label class="search" title="Buscar (tecla /)">
         <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
         <input id="f-text" type="search" aria-label="Buscar" placeholder="Buscar" autocomplete="off">
       </label>
       <fieldset class="views" aria-label="Vista">
-        <button type="button" class="seg" data-view="mapa" aria-pressed="true" title="Mapa de orquestadores" aria-label="Mapa de orquestadores"><svg class="ico" aria-hidden="true"><use href="#i-map"/></svg></button>
-        <button type="button" class="seg" data-view="kanban" aria-pressed="false" title="Kanban por estado" aria-label="Kanban por estado"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg></button>
-        <button type="button" class="seg" data-view="hoy" aria-pressed="false" title="Hoy: qué arrancó, terminó, falló y esperó" aria-label="Hoy"><svg class="ico" aria-hidden="true"><use href="#i-calendar"/></svg></button>
+        <button type="button" class="seg" data-view="mapa" aria-pressed="true" title="Mapa de orquestadores (tecla 1)" aria-label="Mapa de orquestadores" aria-keyshortcuts="1"><svg class="ico" aria-hidden="true"><use href="#i-map"/></svg></button>
+        <button type="button" class="seg" data-view="kanban" aria-pressed="false" title="Kanban por estado (tecla 2)" aria-label="Kanban por estado" aria-keyshortcuts="2"><svg class="ico" aria-hidden="true"><use href="#i-board"/></svg></button>
+        <button type="button" class="seg" data-view="hoy" aria-pressed="false" title="Hoy: qué arrancó, terminó, falló y esperó (tecla 3)" aria-label="Hoy" aria-keyshortcuts="3"><svg class="ico" aria-hidden="true"><use href="#i-calendar"/></svg></button>
       </fieldset>
       <div class="menu-wrap">
         <button type="button" class="icon-btn" id="menu-btn" title="Filtros y ajustes" aria-label="Filtros y ajustes" aria-expanded="false" aria-controls="menu"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="badge-dot" id="menu-dot" hidden></span></button>
@@ -92,6 +94,7 @@
           <div class="field"><span>Tamaño</span>
             <div class="stepper">
               <button type="button" class="icon-btn" id="font-down" title="Más pequeño" aria-label="Letra más pequeña">A−</button>
+              <output class="font-pct" id="font-pct" aria-live="polite">100 %</output>
               <button type="button" class="icon-btn" id="font-up" title="Más grande" aria-label="Letra más grande">A+</button>
             </div>
           </div>
@@ -104,20 +107,20 @@
       <button type="button" class="icon-btn" id="theme" title="Tema" aria-label="Cambiar tema"><svg class="ico" aria-hidden="true"><use href="#i-auto"/></svg></button>
     </div>
     <nav class="stats" id="stats" aria-label="Estados"></nav>
+    <div class="banner" id="banner" role="alert" hidden></div>
   </header>
-
-  <div class="banner" id="banner" hidden></div>
 
   <nav class="projects" id="projects" aria-label="Proyectos"></nav>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
+    <div class="board-empty" id="board-empty" hidden></div>
     <div class="board" id="board"></div>
     <div class="org" id="org" hidden></div>
     <div class="today" id="today" hidden></div>
   </main>
 
   <div class="scrim" id="scrim" hidden></div>
-  <aside class="detail" id="detail" aria-hidden="true" aria-label="Detalle del agente">
+  <aside class="detail" id="detail" aria-hidden="true" aria-labelledby="detail-title">
     <div class="detail-inner" id="detail-inner"></div>
   </aside>
 </body>
