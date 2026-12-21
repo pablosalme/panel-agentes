@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/server.ts",
+    "demo": "node scripts/demo.ts",
     "open": "node src/open.ts",
     "service:install": "node scripts/service.ts install",
     "service:uninstall": "node scripts/service.ts uninstall",

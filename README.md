@@ -1,10 +1,30 @@
 # panel-agentes
 
-Qué es: panel web local, en vivo y de solo lectura, con todos los agentes de T3 Code de este Mac (orquestadores, hijos delegados y subagentes nativos de cualquier proveedor) en un kanban, con sus relaciones padre-hijo.
-Para quién: Pablo, para tenerlo abierto en el navegador o en una segunda pantalla.
-Estado: v1 funcional (2026-11-23); rediseño responsive, mapa de orquestadores, servicio de launchd, detección de cambios de esquema, esperas por destinatario con notificaciones, métricas, vista Hoy, entornos enlazados y 18 mejoras de interfaz de una revisión independiente (2026-11-24). Solo monitoriza; no controla agentes.
+A read-only dashboard for local T3 Code sessions. It groups delegated tasks by parent, highlights unanswered questions and flags repeated tool calls. Run `npm run demo` with Node.js 24+ to explore nine synthetic sessions. No T3 account or model credentials are needed.
 
-## Arranque
+![Tres equipos simulados en el panel. El de API tiene un error de validación y una orden repetida nueve veces.](docs/demo.png)
+
+[Vista móvil](docs/demo-mobile.png) · [Detección de bucles](src/data/metrics.ts) · [Pruebas](test/)
+
+## Probar el panel con datos simulados
+
+Necesitas Git y Node.js 24 o superior. La demostración utiliza únicamente módulos de Node y el código de este repositorio.
+
+```sh
+git clone https://github.com/pablosalme/panel-agentes.git
+cd panel-agentes
+npm run demo
+```
+
+Abre la dirección local que aparece en la terminal. En el grupo **API**, entra en **Consultar el estado del lote**. El detalle muestra nueve consultas iguales seguidas. El panel señala un posible bucle para que puedas revisar el historial. En **Modelos** hay una pregunta pendiente y en **Audio** puedes comparar una tarea activa con otra terminada.
+
+La [demo](scripts/demo.ts) crea una base SQLite temporal con nueve sesiones ficticias. Abre un puerto libre en `127.0.0.1`, ignora las rutas de T3 y mantiene desactivadas las notificaciones. Pulsa **Ctrl+C** para cerrarla y borrar los datos temporales. La [prueba de aislamiento](test/demo.test.ts) comprueba este comportamiento.
+
+## Cómo funciona
+
+El panel abre la base local de T3 en modo de solo lectura y reconstruye las relaciones entre tareas. El servidor envía los cambios al navegador mediante Server-Sent Events. Las vistas de mapa, kanban y actividad del día permiten investigar errores y esperas sin enviar órdenes a los agentes.
+
+## Arranque con tus propias sesiones
 
 Requiere Node 24 o superior (usa `node:sqlite` y ejecuta TypeScript sin compilar). Probado con Node 26.
 
@@ -13,7 +33,7 @@ Requiere Node 24 o superior (usa `node:sqlite` y ejecuta TypeScript sin compilar
 Un LaunchAgent de usuario lo arranca al iniciar sesión y lo relanza si se cae; no depende de ninguna terminal ni sesión.
 
 ```sh
-cd ~/dev/lab/panel-agentes
+cd panel-agentes
 npm install                  # solo la primera vez (herramientas de desarrollo: tsc, biome)
 npm run service:install      # genera el plist, lo carga y comprueba que responde
 npm run service:status       # estado en launchd, salud, esquema y notificaciones
